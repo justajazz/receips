@@ -10,6 +10,7 @@ export const DEFAULT_CATEGORIES = [
   { name: "Аптека", subcategories: [], hint: "" },
   { name: "Одежда", subcategories: [], hint: "" },
   { name: "Залог за тару (SGR)", subcategories: [], hint: "" },
+  { name: "Табак", subcategories: [], hint: "сигареты, табак, стики, жидкость для вейпа, вейпы и картриджи к ним, зажигалки" },
   { name: "Другое", subcategories: [], hint: "" },
 ];
 

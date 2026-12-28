@@ -39,6 +39,7 @@ const LOOKS = {
   "Еда": ["#3F9B3A", "food"], "Напитки": ["#0284C7", "drinks"], "Алкоголь": ["#A21CAF", "alcohol"],
   "Товары для дома": ["#B7791F", "home"], "Бытовая химия": ["#0EA5A0", "cleaning"], "Гигиена и косметика": ["#7C6CF2", "hygiene"],
   "Аптека": ["#B91C3C", "pharmacy"], "Одежда": ["#1D4ED8", "clothes"], "Залог за тару (SGR)": ["#9A4A1F", "deposit"],
+  "Табак": ["#EA580C", "tobacco"],
 };
 const lookOf = (category) => LOOKS[category] ?? ["#5B6B86", "other"];
 const tile = (name, color) => `<span class="tile" style="--c:${color}">${icon(name)}</span>`;
