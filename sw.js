@@ -1,7 +1,7 @@
 // Keeps the app on the phone so it opens without a connection.
 // CACHE_VERSION is a hash of the app files: run `node tools/stamp-sw.mjs` after any change (a test checks it).
 // The address justajazz.github.io is shared with other apps, so only caches named receips-* are touched.
-const CACHE_VERSION = "receips-48c2bc07f0";
+const CACHE_VERSION = "receips-48b5622e3b";
 
 const APP_FILES = [
   "./", "index.html", "manifest.webmanifest", "css/app.css",

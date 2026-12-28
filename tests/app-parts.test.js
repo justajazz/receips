@@ -84,3 +84,8 @@ test("the service worker lists every module and its version is current", () => {
   execFileSync("node", ["tools/stamp-sw.mjs"]);
   assert.equal(readFileSync("sw.js", "utf8").match(/CACHE_VERSION = "(.+)"/)[1], before, "run node tools/stamp-sw.mjs");
 });
+test("the page is tied to the window, not to dvh, so the header stays on screen", () => {
+  const css = readFileSync("css/app.css", "utf8").replace(/\/\*[\s\S]*?\*\//g, "");
+  assert.ok(!css.includes("dvh"));
+  assert.match(css, /body \{ position: fixed; inset: 0; overflow: hidden; \}/);
+});
