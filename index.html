@@ -1,0 +1,61 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <title>Receips</title>
+  <link rel="manifest" href="manifest.webmanifest">
+  <link rel="icon" href="icons/icon-192.png">
+  <link rel="apple-touch-icon" href="icons/apple-touch-icon.png">
+  <meta name="mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-title" content="Receips">
+  <meta name="theme-color" content="#ffffff" media="(prefers-color-scheme: light)">
+  <meta name="theme-color" content="#161615" media="(prefers-color-scheme: dark)">
+  <link rel="stylesheet" href="css/app.css">
+  <script type="module" src="js/app.js"></script>
+</head>
+<body>
+  <div class="app">
+    <header class="header">
+      <button class="icon-btn" data-open="stats" data-icon="chart" aria-label="Statistics"></button>
+      <div class="title">Receips <span class="badge" id="demo-badge" hidden>Demo</span></div>
+      <button class="icon-btn" data-open="settings" data-icon="settings" aria-label="Settings"></button>
+    </header>
+    <main class="feed" id="feed" aria-live="polite"></main>
+    <footer class="composer" id="composer" hidden>
+      <div class="pending" id="pending" hidden></div>
+      <div class="composer-row">
+        <button class="icon-btn" id="photo" data-icon="camera" aria-label="Add receipts"></button>
+        <input type="file" id="files" accept="image/*,video/*,application/pdf" multiple hidden>
+        <textarea id="input" rows="1" placeholder="Ask about your spending…" aria-label="Question"></textarea>
+        <button class="icon-btn accent" id="send" data-icon="send" aria-label="Send"></button>
+      </div>
+    </footer>
+  </div>
+
+  <section class="screen" id="stats" hidden>
+    <header class="header"><button class="icon-btn" data-close data-icon="back" aria-label="Back"></button><div class="title">Statistics</div><span class="spacer"></span></header>
+    <div class="screen-body" id="stats-body"></div>
+  </section>
+
+  <section class="screen" id="settings" hidden>
+    <header class="header"><button class="icon-btn" data-close data-icon="back" aria-label="Back"></button><div class="title">Settings</div><span class="spacer"></span></header>
+    <div class="screen-body">
+      <label class="field">Claude API key <span class="muted">now: <span id="key-now"></span></span>
+        <input id="key" type="password" autocomplete="off" spellcheck="false" placeholder="sk-ant-…"></label>
+      <label class="field">Spreadsheet: web app URL and access code <span class="muted">now: <span id="sheet-now"></span></span>
+        <textarea id="sheet" rows="3" autocomplete="off" spellcheck="false" placeholder="https://script.google.com/macros/s/…/exec and the code"></textarea></label>
+      <button class="primary" id="save">Save and check</button>
+      <p class="muted">Both stay on this device only.</p>
+      <label class="field">Claude model
+        <select id="model"><option value="sonnet">Sonnet 5.6 (default)</option><option value="haiku">Haiku 5.5 (cheapest)</option><option value="opus">Opus 5.6 (most careful)</option></select></label>
+      <label class="field">Stop at this many dollars a month <input id="limit" type="number" min="0" step="0.5" inputmode="decimal"></label>
+      <p class="muted" id="spend"></p>
+      <label class="row"><span>Send photos right away</span><input type="checkbox" id="send-now"></label>
+      <label class="row"><span>Demo mode</span><input type="checkbox" id="demo"></label>
+    </div>
+  </section>
+  <div class="toast" id="toast" role="status" hidden></div>
+</body>
+</html>

@@ -1,0 +1,285 @@
+/**
+ * Receips: saves receipts sent by the phone app into this spreadsheet.
+ * Lives inside the spreadsheet (Extensions -> Apps Script) and is deployed as a web app.
+ * The access code is created by setup() and kept in Script Properties, never in this file.
+ *
+ * @OnlyCurrentDoc
+ */
+
+const SCRIPT_VERSION = 1;
+const ITEM_COLUMNS = 15;
+const RECEIPT_COLUMNS = 14;
+
+// ---------- run by hand in the spreadsheet ----------
+
+function onOpen() {
+  SpreadsheetApp.getUi().createMenu("Receips")
+    .addItem("Show access code", "showCode")
+    .addItem("Replace access code", "replaceCode")
+    .addToUi();
+}
+
+// Run once in the editor: Google asks for permissions, and the access code is created.
+function setup() {
+  const code = getCode_() || newCode_();
+  console.log("Access code: " + code);
+}
+
+function showCode() {
+  const code = getCode_() || newCode_();
+  const html = HtmlService.createHtmlOutput(
+    '<p style="font:14px sans-serif">Paste this code into the app together with the web app URL.</p>' +
+    '<input style="width:100%;font:14px monospace;padding:6px" readonly onclick="this.select()" value="' + code + '">',
+  ).setWidth(420).setHeight(110);
+  SpreadsheetApp.getUi().showModalDialog(html, "Receips access code");
+}
+
+function replaceCode() {
+  newCode_();
+  showCode();
+}
+
+function getCode_() {
+  return PropertiesService.getScriptProperties().getProperty("ACCESS_CODE");
+}
+
+function newCode_() {
+  const code = Utilities.getUuid().replace(/-/g, "");
+  PropertiesService.getScriptProperties().setProperty("ACCESS_CODE", code);
+  return code;
+}
+
+// ---------- web app ----------
+
+function doGet() {
+  return json_({ ok: true, app: "receips", version: SCRIPT_VERSION });
+}
+
+function doPost(e) {
+  try {
+    const request = JSON.parse(e.postData.contents);
+    const code = getCode_();
+    if (!code || request.code !== code) return json_({ ok: false, error: "bad_code" });
+    switch (request.action) {
+      case "data": return json_(readAll_());
+      case "save": return json_(withLock_(() => saveReceipt_(request.receipt)));
+      case "delete": return json_(withLock_(() => deleteReceipt_(request.id)));
+      default: return json_({ ok: false, error: "bad_action" });
+    }
+  } catch (err) {
+    const known = err && err.message === "rate_unavailable";
+    return json_({ ok: false, error: known ? "rate_unavailable" : "script_error", message: String(err && err.message) });
+  }
+}
+
+function json_(value) {
+  return ContentService.createTextOutput(JSON.stringify(value)).setMimeType(ContentService.MimeType.JSON);
+}
+
+function withLock_(work) {
+  const lock = LockService.getScriptLock();
+  lock.waitLock(20000);
+  try {
+    const result = work();
+    SpreadsheetApp.flush();
+    return result;
+  } finally {
+    lock.releaseLock();
+  }
+}
+
+// ---------- sheets ----------
+
+function sheet_(name) {
+  const sheet = SpreadsheetApp.getActiveSpreadsheet().getSheetByName(name);
+  if (!sheet) throw new Error("Sheet not found: " + name);
+  return sheet;
+}
+
+function timeZone_() {
+  return SpreadsheetApp.getActiveSpreadsheet().getSpreadsheetTimeZone();
+}
+
+function rows_(sheet, columns) {
+  const last = sheet.getLastRow();
+  return last < 2 ? [] : sheet.getRange(2, 1, last - 1, columns).getValues();
+}
+
+function dateText_(value) {
+  return value instanceof Date ? Utilities.formatDate(value, timeZone_(), "yyyy-MM-dd") : String(value);
+}
+
+// The leading apostrophe keeps text as text: a product name that starts with "=" must not become a formula,
+// and a receipt number must not lose its zeros.
+function text_(value) {
+  const text = String(value === undefined || value === null ? "" : value).slice(0, 300);
+  return text === "" ? "" : "'" + text;
+}
+
+function num_(value) {
+  const n = Number(value);
+  return isFinite(n) ? n : 0;
+}
+
+function round2_(n) {
+  return Math.round((n + (n < 0 ? -1e-9 : 1e-9)) * 100) / 100;
+}
+
+function readReceipts_() {
+  return rows_(sheet_("Receipts"), RECEIPT_COLUMNS).filter((r) => r[0] !== "").map((r) => ({
+    id: String(r[0]), date: dateText_(r[1]), time: timeText_(r[2]), store: String(r[3]), items: num_(r[6]),
+    total: num_(r[7]), currency: String(r[8]), rate: num_(r[9]), ron: num_(r[10]), eur: num_(r[11]), check: String(r[12]),
+  }));
+}
+
+function timeText_(value) {
+  return value instanceof Date ? Utilities.formatDate(value, timeZone_(), "HH:mm") : String(value);
+}
+
+function readAll_() {
+  const categories = rows_(sheet_("Categories"), 3).filter((r) => r[0] !== "").map((r) => ({
+    name: String(r[0]).trim(),
+    subcategories: String(r[1]).split(",").map((s) => s.trim()).filter(String),
+    hint: String(r[2]).trim(),
+  }));
+  const items = rows_(sheet_("Items"), ITEM_COLUMNS).filter((r) => r[14] !== "").map((r) => ({
+    date: dateText_(r[0]), store: String(r[1]), ro: String(r[2]), ru: String(r[3]), category: String(r[4]),
+    subcategory: String(r[5]), qty: num_(r[6]), unit: String(r[7]), amount: num_(r[10]), currency: String(r[11]),
+    ron: num_(r[12]), eur: num_(r[13]), receiptId: String(r[14]),
+  }));
+  return { ok: true, version: SCRIPT_VERSION, categories: categories, receipts: readReceipts_(), items: items };
+}
+
+function findDuplicate_(receipt, saved) {
+  return saved.find((r) =>
+    r.date === receipt.date && r.currency === receipt.currency && Math.abs(r.total - receipt.total) < 0.005 &&
+    (!r.time || !receipt.time || r.time === receipt.time)) || null;
+}
+
+function saveReceipt_(receipt) {
+  if (!receipt || !receipt.id || !/^\d{4}-\d{2}-\d{2}$/.test(receipt.date) || !Array.isArray(receipt.items) || !receipt.items.length) {
+    return { ok: false, error: "bad_receipt" };
+  }
+  const saved = readReceipts_();
+  // The phone sends again when it did not hear the answer: the same id is the same receipt.
+  const same = saved.find((r) => r.id === receipt.id);
+  if (same) return { ok: true, status: "saved", receipt: same };
+  const duplicate = findDuplicate_(receipt, saved);
+  if (duplicate) return { ok: true, status: "duplicate", receipt: duplicate };
+
+  const rates = ratesFor_(receipt.date, receipt.currency, saved);
+  const toEur = 1 / rates.own;
+  const toRon = receipt.currency === "RON" ? 1 : rates.ron / rates.own;
+  const amounts = receipt.items.map((item) => num_(item.amount));
+  const ron = convert_(amounts, toRon);
+  const eur = convert_(amounts, toEur);
+  const date = Utilities.parseDate(receipt.date, timeZone_(), "yyyy-MM-dd");
+  const total = num_(receipt.total);
+
+  const itemRows = receipt.items.map((item, i) => [
+    date, text_(receipt.store), text_(item.ro), text_(item.ru), text_(item.category), text_(item.subcategory),
+    num_(item.qty), text_(item.unit), num_(item.unitPrice), num_(item.discount), amounts[i], receipt.currency,
+    ron[i], eur[i], receipt.id,
+  ]);
+  const row = {
+    id: receipt.id, date: receipt.date, time: receipt.time || "", store: receipt.store, items: itemRows.length, total: total,
+    currency: receipt.currency, rate: rates.ron, ron: round2_(total * toRon), eur: round2_(total * toEur), check: receipt.check || "",
+  };
+  append_(sheet_("Items"), itemRows);
+  append_(sheet_("Receipts"), [[
+    receipt.id, date, text_(row.time), text_(receipt.store), text_(receipt.address), text_(receipt.receiptNo), row.items, total,
+    receipt.currency, rates.ron, row.ron, row.eur, text_(row.check), new Date(),
+  ]]);
+  return { ok: true, status: "saved", receipt: row };
+}
+
+function append_(sheet, rows) {
+  const start = sheet.getLastRow() + 1;
+  const missing = start + rows.length - 1 - sheet.getMaxRows();
+  if (missing > 0) sheet.insertRowsAfter(sheet.getMaxRows(), missing + 200);
+  sheet.getRange(start, 1, rows.length, rows[0].length).setValues(rows);
+}
+
+// Rounds every line to cents and gives the rounding difference to the largest line, so lines add up to the sum.
+function convert_(amounts, factor) {
+  const result = amounts.map((a) => round2_(a * factor));
+  const target = round2_(amounts.reduce((s, a) => s + a, 0) * factor);
+  const diff = round2_(target - result.reduce((s, a) => s + a, 0));
+  if (diff !== 0) {
+    let largest = 0;
+    result.forEach((a, i) => { if (Math.abs(a) > Math.abs(result[largest])) largest = i; });
+    result[largest] = round2_(result[largest] + diff);
+  }
+  return result;
+}
+
+function deleteReceipt_(id) {
+  if (!id) return { ok: false, error: "bad_receipt" };
+  const deleted = deleteRows_(sheet_("Items"), 15, id);
+  deleteRows_(sheet_("Receipts"), 1, id);
+  return { ok: true, deleted: deleted };
+}
+
+function deleteRows_(sheet, column, id) {
+  const last = sheet.getLastRow();
+  if (last < 2) return 0;
+  const values = sheet.getRange(2, column, last - 1, 1).getValues();
+  let count = 0;
+  for (let i = values.length - 1; i >= 0; i -= 1) {
+    if (String(values[i][0]) !== String(id)) continue;
+    sheet.deleteRow(i + 2);
+    count += 1;
+  }
+  return count;
+}
+
+// ---------- exchange rates (European Central Bank) ----------
+
+// Rates per 1 EUR on the date, or on the last working day before it: { ron, own }.
+function ratesFor_(date, currency, saved) {
+  let table = {};
+  try {
+    table = fetchRates_(date, currency);
+  } catch (err) {
+    console.warn("ECB: " + err.message);
+  }
+  if (!table.RON) {
+    const known = saved.filter((r) => r.rate > 0).sort((a, b) => (a.date < b.date ? 1 : -1))[0];
+    if (known) table.RON = known.rate;
+  }
+  const own = currency === "EUR" ? 1 : table[currency];
+  if (!table.RON || !own) throw new Error("rate_unavailable");
+  return { ron: table.RON, own: own };
+}
+
+function fetchRates_(date, currency) {
+  const key = "ecb-" + date + "-" + currency;
+  const cache = CacheService.getScriptCache();
+  const hit = cache.get(key);
+  if (hit) return JSON.parse(hit);
+  const from = new Date(Date.parse(date + "T12:00:00Z") - 10 * 86400000).toISOString().slice(0, 10);
+  const wanted = currency === "RON" || currency === "EUR" ? "RON" : "RON+" + currency;
+  const url = "https://data-api.ecb.europa.eu/service/data/EXR/D." + encodeURIComponent(wanted) +
+    ".EUR.SP00.A?startPeriod=" + from + "&endPeriod=" + date + "&format=csvdata&detail=dataonly";
+  const response = UrlFetchApp.fetch(url, { muteHttpExceptions: true });
+  if (response.getResponseCode() !== 200) throw new Error("HTTP " + response.getResponseCode());
+  const table = parseRates_(response.getContentText());
+  if (table.RON) cache.put(key, JSON.stringify(table), 21600);
+  return table;
+}
+
+function parseRates_(csv) {
+  const lines = csv.trim().split(/\r?\n/).map((line) => line.split(","));
+  const head = lines.shift();
+  const cur = head.indexOf("CURRENCY");
+  const day = head.indexOf("TIME_PERIOD");
+  const val = head.indexOf("OBS_VALUE");
+  const latest = {};
+  lines.forEach((line) => {
+    const value = Number(line[val]);
+    if (value > 0 && (!latest[line[cur]] || latest[line[cur]].day < line[day])) latest[line[cur]] = { day: line[day], value: value };
+  });
+  const table = {};
+  Object.keys(latest).forEach((c) => { table[c] = latest[c].value; });
+  return table;
+}
