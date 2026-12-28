@@ -1,16 +1,16 @@
-"""Draw the Receips icons with Pillow: a white receipt with a torn edge on green."""
+"""Draw the Receips icons with Pillow: a white receipt with a torn edge on blue."""
 from pathlib import Path
 
 from PIL import Image, ImageDraw
 
-GREEN = (59, 109, 17)
-PAPER = (244, 249, 238)
+BLUE = (47, 111, 235)
+PAPER = (255, 255, 255)
 OUT = Path(__file__).resolve().parent.parent / "icons"
 
 
 def make(size, scale=0.62):
     big = size * 4
-    image = Image.new("RGB", (big, big), GREEN)
+    image = Image.new("RGB", (big, big), BLUE)
     draw = ImageDraw.Draw(image)
     h = big * scale
     w = h * 0.72
@@ -22,7 +22,7 @@ def make(size, scale=0.62):
     line = h * 0.06
     for row, width in enumerate((0.7, 0.5, 0.6)):
         top = y + h * (0.17 + row * 0.17)
-        draw.rounded_rectangle((x + w * 0.15, top, x + w * (0.15 + width), top + line), line / 2, fill=GREEN)
+        draw.rounded_rectangle((x + w * 0.15, top, x + w * (0.15 + width), top + line), line / 2, fill=BLUE)
     return image.resize((size, size), Image.LANCZOS)
 
 

@@ -34,16 +34,36 @@ const ERRORS = {
 };
 export const errorText = (code) => ERRORS[code] ?? `Something went wrong (${code}).`;
 
-// One series, one colour: length shows the size, the text shows the value.
-export function bars(rows, currency, { action = "" } = {}) {
+// Colour and icon of each category. The name always stands next to them, so colour is never the only sign.
+const LOOKS = {
+  "Еда": ["#3F9B3A", "food"], "Напитки": ["#0284C7", "drinks"], "Алкоголь": ["#A21CAF", "alcohol"],
+  "Товары для дома": ["#B7791F", "home"], "Бытовая химия": ["#0EA5A0", "cleaning"], "Гигиена и косметика": ["#7C6CF2", "hygiene"],
+  "Аптека": ["#B91C3C", "pharmacy"], "Одежда": ["#1D4ED8", "clothes"], "Залог за тару (SGR)": ["#9A4A1F", "deposit"],
+};
+const lookOf = (category) => LOOKS[category] ?? ["#5B6B86", "other"];
+const tile = (name, color) => `<span class="tile" style="--c:${color}">${icon(name)}</span>`;
+
+// Length shows the size, the text shows the value.
+export function bars(rows, currency, { tiles = false, color = "" } = {}) {
   const top = Math.max(...rows.map((r) => (currency === "eur" ? r.eur : r.ron)), 0.01);
   return `<div class="bars">${rows.map((r) => {
     const value = Math.max(0, currency === "eur" ? r.eur : r.ron);
-    const tag = action ? "button" : "div";
-    return `<${tag} class="bar${r.active ? " active" : ""}"${action ? ` data-action="${action}" data-key="${esc(r.key)}"` : ""}>` +
-      `<span class="bar-name">${esc(r.label ?? r.key)}</span><span class="bar-value">${money(r, currency)}</span>` +
-      `<span class="bar-track"><span class="bar-fill" style="width:${((value / top) * 100).toFixed(1)}%"></span></span></${tag}>`;
+    const [own, name] = lookOf(r.key);
+    return `<div class="bar${tiles ? " with-tile" : ""}">${tiles ? tile(name, own) : ""}` +
+      `<span class="bar-name">${esc(r.key)}</span><span class="bar-value">${money(r, currency)}</span>` +
+      `<span class="bar-track"><span class="bar-fill" style="width:${((value / top) * 100).toFixed(1)}%${tiles || color ? `;background:${color || own}` : ""}"></span></span></div>`;
   }).join("")}</div>`;
+}
+
+const short = (n) => (n >= 10000 ? `${Math.round(n / 1000)}k` : String(Math.round(n)));
+
+function columns(months, currency, active) {
+  const value = (m) => Math.max(0, currency === "eur" ? m.eur : m.ron);
+  const top = Math.max(...months.map(value), 0.01);
+  return `<div class="cols">${months.map((m) =>
+    `<button class="col${m.key === active ? " active" : ""}" data-action="month-open" data-key="${esc(m.key)}" aria-label="${monthName(m.key)}: ${money(m, currency)}">` +
+    `<span class="col-value">${value(m) ? short(value(m)) : ""}</span><span class="col-track"><span class="col-fill" style="height:${((value(m) / top) * 100).toFixed(1)}%"></span></span>` +
+    `<span class="col-name">${monthName(m.key).slice(0, 3)}</span></button>`).join("")}</div>`;
 }
 
 function files(entry) {
@@ -60,16 +80,18 @@ function receiptCard(item) {
   const rows = [...groups].map(([key, sum]) => ({ key, ron: sum * factor.ron, eur: sum * factor.eur })).sort((a, b) => b.ron - a.ron);
   const duplicate = result.status === "duplicate";
   const state = item.removed ? "Deleted from the spreadsheet" : duplicate ? "Already in the spreadsheet, not saved again" : "Saved";
-  return `<div class="card${item.removed ? " removed" : ""}">
-    <div class="card-top"><b>${esc(data.store)}</b><span class="muted">${esc(data.date)} ${esc(data.time)}</span></div>
-    <div class="total">${ron(result.ron)} <span class="total-eur">${eur(result.eur)}</span></div>
-    ${bars(rows, "ron")}
+  return `<div class="card glass${item.removed ? " removed" : ""}">
+    <div class="card-top">${tile("receipt", "#2F6FEB")}<div class="grow"><div class="name">${esc(data.store)}</div><div class="muted">${esc(data.date)} ${esc(data.time)}</div></div>
+      <div class="sum"><div class="total">${ron(result.ron)}</div><div class="muted">${eur(result.eur)}</div></div></div>
+    ${bars(rows, "ron", { tiles: true })}
     <details><summary>${data.items.length} items</summary><table>${data.items.map((i) =>
       `<tr><td>${esc(i.ru)}<div class="muted">${esc(i.ro)}</div></td><td class="num">${amount(i.amount)} ${esc(data.currency)}</td></tr>`).join("")}</table></details>
     ${data.check ? `<div class="check">Check: ${esc(data.check)}</div>` : ""}
-    <div class="card-bottom"><span class="muted">${state}</span>${duplicate || item.removed ? "" : `<button class="link danger" data-action="remove" data-receipt="${esc(result.id)}">Delete</button>`}</div>
+    <div class="card-bottom"><span class="chip ${duplicate || item.removed ? "chip-quiet" : "chip-ok"}">${state}</span>${duplicate || item.removed ? "" : `<button class="btn" data-action="remove" data-receipt="${esc(result.id)}">${icon("trash")}Delete</button>`}</div>
   </div>`;
 }
+
+const claudeSays = (text) => `<div class="claude glass">${tile("sparkles", "#7C6CF2")}<div class="grow">${esc(text)}</div></div>`;
 
 const PROGRESS = { queued: "In the queue…", reading: "Reading the receipt…", saving: "Saving to the spreadsheet…", thinking: "Counting…" };
 
@@ -80,39 +102,59 @@ export function renderEntry(entry) {
   if (PROGRESS[entry.status]) parts.push(`<div class="progress">${PROGRESS[entry.status]}</div>`);
   if (entry.status === "waiting") parts.push(`<div class="check">${esc(errorText(entry.error))}</div>`);
   if (entry.status === "failed") {
-    parts.push(`<div class="err"><span>${esc(errorText(entry.error))}</span><button class="link" data-action="retry">Try again</button></div>`);
+    parts.push(`<div class="err"><span>${esc(errorText(entry.error))}</span><button class="btn" data-action="retry">Try again</button></div>`);
   }
   if (entry.status === "unreadable") parts.push(`<div class="err"><span>Nothing was saved. ${esc(entry.problem || "No receipt found.")}</span></div>`);
   parts.push(...(entry.receipts ?? []).map(receiptCard));
-  if (entry.answer) parts.push(`<div class="claude">${esc(entry.answer)}</div>`);
-  if (entry.comment) parts.push(`<div class="claude">${esc(entry.comment)}</div>`);
+  if (entry.answer) parts.push(claudeSays(entry.answer));
+  if (entry.comment) parts.push(claudeSays(entry.comment));
   return `<article class="entry" data-id="${esc(entry.id)}">${parts.join("")}</article>`;
 }
 
 const MONTHS = ["January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November", "December"];
 export const monthName = (key) => `${MONTHS[Number(key.slice(5)) - 1]} ${key.slice(0, 4)}`;
 
-const section = (title, body) => `<section class="block"><h2>${title}</h2>${body}</section>`;
+const section = (title, name, body, meta = "") =>
+  `<section class="panel glass"><div class="ph"><h2>${icon(name)}${title}</h2><span class="muted">${meta}</span></div>${body}</section>`;
+
+const kpi = (name, color, label, value, hint = "") =>
+  `<div class="kpi glass">${tile(name, color)}<div class="lbl">${label}</div><div class="val">${value}</div><div class="hint">${hint}</div></div>`;
+
+// The line above the chat: what the month has cost so far. It opens the statistics.
+export function renderMonth(report) {
+  return `${tile("wallet", "#2F6FEB")}<span class="grow"><span class="lbl">${monthName(report.month)}</span>` +
+    `<span class="val">${ron(report.total.ron)} <small>${eur(report.total.eur)}</small></span></span>` +
+    `<span class="muted">${report.receipts} ${report.receipts === 1 ? "receipt" : "receipts"}</span>${icon("right")}`;
+}
 
 export function renderStats(report, currency, { canGoNext }) {
   const { total, previous } = report;
   const now = currency === "eur" ? total.eur : total.ron;
   const before = currency === "eur" ? previous.eur : previous.ron;
-  const change = before ? `${now >= before ? "+" : "−"}${Math.abs(Math.round(((now - before) / before) * 100))}% to the month before (${money(previous, currency)})` : "";
-  const head = `<div class="month-row"><button class="icon-btn" data-action="month-prev" aria-label="Previous month">${icon("left")}</button>
-    <b>${monthName(report.month)}</b><button class="icon-btn" data-action="month-next" aria-label="Next month"${canGoNext ? "" : " disabled"}>${icon("right")}</button></div>
-    <div class="switch"><button data-action="currency" data-key="ron" aria-pressed="${currency === "ron"}">Lei</button><button data-action="currency" data-key="eur" aria-pressed="${currency === "eur"}">Euro</button></div>`;
-  if (!report.receipts) return `${head}<p class="empty">No receipts in this month.</p>`;
+  const other = currency === "eur" ? ron : eur;
+  const otherOf = (row) => other(currency === "eur" ? row.ron : row.eur);
+  const seg = (key, label) => `<button data-action="currency" data-key="${key}" aria-pressed="${currency === key}">${label}</button>`;
+  const head = `<div class="month-row"><button class="ibtn" data-action="month-prev" aria-label="Previous month">${icon("left")}</button>
+    <b>${monthName(report.month)}</b><button class="ibtn" data-action="month-next" aria-label="Next month"${canGoNext ? "" : " disabled"}>${icon("right")}</button>
+    <span class="seg">${seg("ron", "Lei")}${seg("eur", "Euro")}</span></div>`;
+  const months = section("Months", "months", columns(report.months, currency, report.month), currency === "eur" ? "euro" : "lei");
+  if (!report.receipts) return `${head}<p class="empty">No receipts in this month.</p>${months}`;
+  const percent = before ? Math.round(((now - before) / before) * 100) : 0;
+  const grew = percent >= 0;
   return `${head}
-    <div class="hero">${money(total, currency)}</div>
-    <div class="muted center">${currency === "eur" ? ron(total.ron) : eur(total.eur)} · ${report.receipts} ${report.receipts === 1 ? "receipt" : "receipts"} · average ${money(report.average, currency)}</div>
-    ${change ? `<div class="muted center">${change}</div>` : ""}
-    <button class="primary" data-action="analyse">Ask Claude for an analysis</button>
-    ${section("Categories", bars(report.categories, currency))}
-    ${report.subcategories.length ? section("Food", bars(report.subcategories, currency)) : ""}
-    ${section("Stores", bars(report.stores, currency))}
-    ${section("Top products", bars(report.products, currency))}
-    ${report.prices.length ? section("Price changes", `<table>${report.prices.map((p) =>
-      `<tr><td>${esc(p.product)}<div class="muted">${esc(p.printed)}</div></td><td class="num">${amount(p.before)} → ${amount(p.now)} lei/${esc(p.unit)}<div class="muted">${p.percent > 0 ? "+" : "−"}${Math.abs(p.percent)}% since ${esc(p.since)}</div></td></tr>`).join("")}</table>`) : ""}
-    ${section("Months", bars(report.months.map((m) => ({ ...m, label: monthName(m.key), active: m.key === report.month })), currency, { action: "month-open" }))}`;
+    <div class="kpis">
+      ${kpi("wallet", "#2F6FEB", "Spent", money(total, currency), otherOf(total))}
+      ${kpi("receipt", "#0EA5A0", "Receipts", report.receipts, `${total.count} items`)}
+      ${kpi("average", "#7C6CF2", "Average receipt", money(report.average, currency), otherOf(report.average))}
+      ${before ? kpi(grew ? "up" : "down", grew ? "#C2410C" : "#15803D", "To last month", `${grew ? "+" : "−"}${Math.abs(percent)}%`, `was ${money(previous, currency)}`)
+        : kpi("up", "#5B6B86", "To last month", "—", "no receipts then")}
+    </div>
+    <button class="btn primary wide" data-action="analyse">${icon("sparkles")}Ask Claude for an analysis</button>
+    ${section("Categories", "chart", bars(report.categories, currency, { tiles: true }))}
+    ${report.subcategories.length ? section("Food", "food", bars(report.subcategories, currency, { color: "#3F9B3A" })) : ""}
+    ${months}
+    ${section("Stores", "store", bars(report.stores, currency))}
+    ${section("Top products", "basket", bars(report.products, currency))}
+    ${report.prices.length ? section("Price changes", "prices", `<table>${report.prices.map((p) =>
+      `<tr><td>${esc(p.product)}<div class="muted">${esc(p.printed)}</div></td><td class="num">${amount(p.before)} → ${amount(p.now)} lei/${esc(p.unit)}<div><span class="chip ${p.percent > 0 ? "chip-up" : "chip-ok"}">${p.percent > 0 ? "+" : "−"}${Math.abs(p.percent)}%</span> <span class="muted">since ${esc(p.since)}</span></div></td></tr>`).join("")}</table>`) : ""}`;
 }

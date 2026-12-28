@@ -8,7 +8,7 @@ import { processReceipts } from "./pipeline.js";
 import { prepareFiles, takeFile, pickFiles } from "./media.js";
 import { commentData, monthReport, monthOf, shiftMonth, queryPurchases } from "./stats.js";
 import { claudeCost, loadSpend, recordSpend, formatUsd } from "./spend.js";
-import { renderEntry, renderStats, errorText, monthName, esc } from "./render.js";
+import { renderEntry, renderStats, renderMonth, errorText, monthName, esc } from "./render.js";
 import { createDemoClient, createDemoSheet } from "./demo.js";
 import { icon } from "./icons.js";
 
@@ -58,6 +58,7 @@ const categories = () => (state.data?.categories?.length ? state.data.categories
 async function refresh() {
   state.data = await state.sheet.load();
   await state.db.putCache("data", state.data);
+  drawMonth();
   if (!$("stats").hidden) drawStats();
 }
 
@@ -168,8 +169,9 @@ function drawFeed() {
   const ready = isReady(state.settings);
   $("composer").hidden = !ready;
   $("demo-badge").hidden = !state.settings.demo;
+  drawMonth();
   $("feed").innerHTML = !ready
-    ? `<div class="empty"><p><b>Send a photo of a receipt.</b><br>It goes to your spreadsheet by itself.</p><button class="primary" data-action="open-settings">Connect</button><button class="link" data-action="demo-on">Try demo</button></div>`
+    ? `<div class="empty glass"><p><b>Send a photo of a receipt.</b><br>It goes to your spreadsheet by itself.</p><button class="btn primary wide" data-action="open-settings">Connect</button><button class="btn" data-action="demo-on">Try demo</button></div>`
     : state.entries.length ? state.entries.slice(-FEED_LIMIT).map(renderEntry).join("")
       : `<div class="empty"><p>Send a photo, a screenshot, a video or a PDF of a receipt.<br>Or ask: «сколько ушло на еду в этом месяце?»</p></div>`;
   $("feed").scrollTop = $("feed").scrollHeight;
@@ -184,6 +186,11 @@ function draw(entry) {
   old.outerHTML = renderEntry(entry);
   if (open) feed.querySelector(`[data-id="${CSS.escape(entry.id)}"] details`)?.setAttribute("open", "");
   if (atEnd) feed.scrollTop = feed.scrollHeight;
+}
+
+function drawMonth() {
+  $("month").hidden = !isReady(state.settings) || !state.data;
+  if (state.data) $("month").innerHTML = renderMonth(monthReport(state.data, monthOf(today())));
 }
 
 function drawStats() {

@@ -7,3 +7,4 @@ Everything is personal: the app works with your own Claude API key and your own 
 - `index.html`, `css/`, `js/`, `sw.js`: the app, plain JavaScript without a build step
 - `apps-script/Code.gs`: the script that lives in the spreadsheet and is deployed as a web app
 - `npm test`: tests; `node tools/stamp-sw.mjs`: run after any change to the app files
+- Fonts: Manrope (SIL Open Font License). Icons: Tabler Icons (MIT)
