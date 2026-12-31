@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { addPeriod, updateSub, otherServices, paidExpense, subsReport, perMonth } from "../js/subs.js";
+import { addPeriod, updateSub, findCharge, hasTwin, otherServices, paidExpense, subsReport, perMonth } from "../js/subs.js";
 import { normalizeReceipt, expensesToRaw, findSimilar } from "../js/receipt.js";
 import { processReceipts, needsPeriod } from "../js/pipeline.js";
 import { monthReport } from "../js/stats.js";
@@ -109,4 +109,44 @@ test("subscriptions are in the common statistics, but not under Food and not in 
   const all = [...items, { ...items[0], date: "2026-12-02", ron: 40, receiptId: "d" }];
   const r = monthReport({ items: all, receipts: all.map((i) => ({ id: i.receiptId, date: i.date, ron: i.ron, eur: i.eur, check: "" })) }, "2027-01");
   assert.deepEqual([r.total.ron, r.categories.map((c) => c.key), r.subcategories, r.prices], [75, ["Подписки", "Донаты"], [], []]);
+});
+
+// ---------- a billing page with past payments ----------
+const claude = (date, over = {}, id = `b-${date}`) => normalizeReceipt(expensesToRaw({ expenses: [typed({ what: "Claude", service: "Claude", store: "Claude", amount: 22.14, date, ...over })] })[0], { ...opts, today: "2026-12-31", id }).receipt;
+const row = (d, id = d.id) => ({ id, store: d.store, date: d.date, currency: d.currency, total: d.total, ron: d.total * 5.35, eur: d.total, rate: 5.35, check: "No receipt" });
+const book = () => {
+  const subs = [];
+  const receipts = [];
+  return { subs, receipts, store: async () => {}, comment: async () => "c", similar: async (d) => findSimilar(d, { receipts, items: receipts.map((r) => ({ receiptId: r.id, category: "Подписки", ru: r.store })) }),
+    save: async (d) => { const same = receipts.find((r) => r.date === d.date && r.total === d.total); if (same) return { status: "duplicate", receipt: same }; receipts.push(row(d)); return { status: "saved", receipt: row(d) }; },
+    subscribe: async (d) => { const c = updateSub(d, subs); if (c.sub) subs.splice(0, 9, ...subs.filter((s) => s.id !== c.sub.id), c.sub); return c; } };
+};
+const page = () => ({ id: "p", receipts: [claude("2026-12-26", { period: "unclear" }), claude("2026-12-13", { amount: 6.15, period: "unclear" }), claude("2026-11-26"), claude("2026-10-26")].map((data) => ({ data, result: null })) });
+
+test("a billing page: the latest payment is the last charge, a different sum is asked", async () => {
+  const b = book();
+  const entry = page();
+  await processReceipts(entry, b);
+  assert.deepEqual([b.subs.length, b.subs[0].last, b.subs[0].next, b.subs[0].amount, b.subs[0].previous], [1, "2026-12-26", "2027-01-26", 22.14, 0]);
+  assert.deepEqual(entry.receipts.map((i) => needsPeriod(i)), [false, true, false, false]);
+  const again = { ...page(), id: "q" };
+  again.receipts.forEach((i, n) => { i.data.id = `q-${n}`; });
+  await processReceipts(again, b);
+  assert.deepEqual([again.receipts.map((i) => i.result?.status), b.receipts.length, b.subs[0].next], [["duplicate", "duplicate", "duplicate", "duplicate"], 4, "2027-01-26"]);
+});
+test("Paid finds the payment that is already saved", () => {
+  const s = sub({ service: "Claude", amount: 22.14, last: "2026-11-26", next: "2026-12-26" });
+  assert.equal(findCharge(s, [row(claude("2026-11-26")), row(claude("2026-12-13", { amount: 6.15 })), row(claude("2026-12-27"))]).date, "2026-12-27");
+  assert.equal(findCharge(s, [row(claude("2026-11-26")), row(claude("2026-12-13", { amount: 6.15 }))]), null);
+});
+test("deleting one of two equal payments leaves the dates", () => {
+  const d = claude("2026-12-26");
+  assert.equal(hasTwin(d, d.id, [row(d), row(d, "paid")]), true);
+  assert.equal(hasTwin(d, d.id, [row(d), row(claude("2026-11-26"))]), false);
+});
+test("a payment some days off the confirmed date is a question, not a second expense", () => {
+  const items = [{ receiptId: "paid", category: "Подписки", ru: "Claude" }];
+  assert.equal(findSimilar(claude("2026-12-29"), { receipts: [row(claude("2026-12-26"), "paid")], items }).length, 1);
+  assert.equal(findSimilar(claude("2026-12-26"), { receipts: [row(claude("2026-12-26"), "paid")], items }).length, 0);
+  assert.equal(findSimilar(claude("2026-12-26"), { receipts: [row(claude("2026-11-26"), "nov")], items }).length, 0);
 });

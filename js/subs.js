@@ -21,6 +21,27 @@ export function addPeriod(date, period) {
   return `${year}-${String(month + 1).padStart(2, "0")}-${String(Math.min(d, last)).padStart(2, "0")}`;
 }
 
+const sameSum = (a, b) => a.currency === b.currency && Math.abs(a.total - b.total) < 0.005;
+const CHARGE_DAYS = 5;
+const CLOSE_PRICE = 1.5;
+
+// A page with past payments often says how often only for some of them: the same sum of the same service has the same period.
+export function settlePeriods(items) {
+  for (const { data } of items.filter((i) => i.data.sub?.period === "unclear" && !i.removed)) {
+    const twin = items.find((o) => MONTHS_IN[o.data.sub?.period] && sameName(o.data.sub.service, data.sub.service) && sameSum(o.data, data));
+    if (twin) data.sub.period = twin.data.sub.period;
+  }
+}
+
+// The saved payment that the list still waits for, if there is one.
+export function findCharge(sub, receipts) {
+  return receipts.filter((r) => r.date > (sub.last || "") && Math.abs(daysBetween(sub.next, r.date)) <= CHARGE_DAYS &&
+    sameName(r.store, sub.service) && sameSum(r, { total: sub.amount, currency: sub.currency })).sort((a, b) => (a.date < b.date ? 1 : -1))[0] ?? null;
+}
+
+// The same payment saved once more: deleting one of the two changes nothing in the list.
+export const hasTwin = (data, id, receipts) => receipts.some((r) => r.id !== id && r.date === data.date && sameName(r.store, data.store) && sameSum(r, data));
+
 export const findSub = (subs, service) => subs.find((s) => sameName(s.service, service)) ?? null;
 
 export function perMonth(sub) {
@@ -33,7 +54,9 @@ export function perMonth(sub) {
 export function updateSub(data, subs) {
   const { service, next, announced } = data.sub;
   const before = findSub(subs, service);
-  const period = MONTHS_IN[data.sub.period] ? data.sub.period : before?.period;
+  // Without a stated period a very different sum may be an extra purchase and not the subscription: that is asked.
+  const close = before && before.currency === data.currency && Math.max(before.amount, data.total) <= CLOSE_PRICE * Math.min(before.amount, data.total);
+  const period = MONTHS_IN[data.sub.period] ? data.sub.period : close ? before.period : null;
   if (!period) return { unclear: true };
   // A receipt older than what the list already knows must not move the dates back.
   const known = before?.last || "";

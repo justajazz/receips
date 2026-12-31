@@ -153,9 +153,14 @@ export function findSimilar(receipt, data) {
   const categoriesOf = (items) => new Set(items.map((i) => i.category).filter((c) => c !== OTHER && !isRegular(c)));
   const own = categoriesOf(receipt.items);
   const name = receipt.store.toLowerCase();
+  const regular = receipt.items.some((i) => isRegular(i.category));
   return data.receipts.flatMap((r) => {
     if (r.id === receipt.id || !isNoReceipt(r.check)) return [];
-    if (Math.abs(Date.parse(r.date) - Date.parse(receipt.date)) > DAY) return [];
+    // The payment of a subscription confirmed with "Paid" has the expected date, the real one can be some days off.
+    const service = regular && sameName(r.store, receipt.store);
+    if (Math.abs(Date.parse(r.date) - Date.parse(receipt.date)) > (service ? 5 : 1) * DAY) return [];
+    // The same payment on the next screenshot of a billing page: the spreadsheet answers "already there" without a question.
+    if (service && r.date === receipt.date && r.currency === receipt.currency && Math.abs(r.total - receipt.total) < 0.005) return [];
     let gap;
     if (r.currency === receipt.currency) gap = Math.abs(r.total - receipt.total) / Math.max(r.total, receipt.total);
     else {

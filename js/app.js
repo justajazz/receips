@@ -6,7 +6,7 @@ import { AppError, isTemporary, toAppError, buildReading, buildComment, buildAns
 import { DEFAULT_CATEGORIES } from "./prompt.js";
 import { processReceipts, needsChoice, needsPeriod, listSubscription } from "./pipeline.js";
 import { normalizeReceipt, expensesToRaw, findSimilar, isRegular } from "./receipt.js";
-import { updateSub, otherServices, paidExpense, subsReport, subsContext } from "./subs.js";
+import { updateSub, addPeriod, settlePeriods, findCharge, hasTwin, otherServices, paidExpense, subsReport, subsContext } from "./subs.js";
 import { prepareFiles, takeFile, pickFiles } from "./media.js";
 import { commentData, monthReport, monthOf, shiftMonth, queryPurchases } from "./stats.js";
 import { claudeCost, loadSpend, recordSpend, formatUsd } from "./spend.js";
@@ -303,7 +303,7 @@ const grow = () => { const el = $("input"); el.style.height = "auto"; el.style.h
 // The deleted charge must not stay the last one in the list of subscriptions.
 async function undoSubscription(item) {
   const now = item.listed && (state.data?.subscriptions ?? []).find((s) => s.id === item.subId);
-  if (!now || now.last !== item.data.date) return;
+  if (!now || now.last !== item.data.date || hasTwin(item.data, item.result.id, state.data.receipts)) return;
   await writeSub(item.before ?? { ...now, status: "removed" });
 }
 
@@ -356,8 +356,10 @@ async function choosePeriod(entry, index, period) {
     item.data.sub.period = period;
     try {
       await listSubscription(item, deps);
+      settlePeriods(entry.receipts);
+      for (const other of entry.receipts) if (needsPeriod(other) && other.data.sub.period !== "unclear") await listSubscription(other, deps);
     } catch (err) {
-      item.data.sub.period = "unclear";
+      if (!item.listed) item.data.sub.period = "unclear";
       toast(errorText(toAppError(err).code));
     }
   }
@@ -365,14 +367,22 @@ async function choosePeriod(entry, index, period) {
 }
 
 // "Paid" on the page: the charge goes through the same queue as a typed purchase, without a request to Claude.
+// If that charge is already in the spreadsheet, only the list is moved on. Returns the text for the person.
 async function markPaid(sub) {
+  await refresh().catch(() => {});
+  const charge = findCharge(sub, state.data.receipts);
+  if (charge) {
+    await writeSub({ ...sub, last: charge.date, next: addPeriod(charge.date, sub.period) });
+    return "this payment is already saved";
+  }
   const key = `paid-${sub.id}-${sub.next}`;
   const same = state.entries.find((e) => e.id === key);
-  if (same && !same.receipts.every((r) => r.removed)) return;
+  if (same && !same.receipts.every((r) => r.removed)) return "this payment is already saved";
   const id = same ? crypto.randomUUID() : key;
   const [raw] = expensesToRaw(paidExpense(sub));
   const { receipt } = normalizeReceipt(raw, { id: `${id}-1`, today: today(), categories: categories() });
   await addEntry({ id, kind: "question", question: `${sub.service}: paid ${sub.next}`, quiet: true, status: "saving", receipts: [{ data: receipt, result: null, typed: true }] });
+  return "saving the payment…";
 }
 
 async function onSubs(event) {
@@ -389,8 +399,7 @@ async function onSubs(event) {
   button.parentElement.querySelectorAll("button").forEach((b) => { b.disabled = true; });
   try {
     if (action === "sub-paid") {
-      await markPaid(sub);
-      toast(`${sub.service}: saving the payment…`);
+      toast(`${sub.service}: ${await markPaid(sub)}`);
     } else await writeSub({ ...sub, status: { "sub-cancel": "cancelled", "sub-restore": "active", "sub-remove": "removed" }[action] });
   } catch (err) {
     toast(errorText(toAppError(err).code));

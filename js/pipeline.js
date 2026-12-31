@@ -1,6 +1,7 @@
 // The way of a receipt from the photo to the spreadsheet. Every step is stored on the phone, so work that is
 // already paid for is not repeated when the connection drops or the phone closes the app.
 import { normalizeReceipt, betterReading } from "./receipt.js";
+import { settlePeriods } from "./subs.js";
 import { toAppError, isTemporary } from "./claude.js";
 
 // deps: prepare(files, {detail}), read(parts, {recheck, note}), similar(receipt), save(receipt, options), comment(ids),
@@ -51,6 +52,7 @@ export async function processReceipts(entry, deps) {
       await update({ receipts: found.receipts.map((r) => ({ data: r.receipt, result: null })) });
     }
     await update({ status: "saving", error: null });
+    settlePeriods(entry.receipts);
     for (const item of entry.receipts) {
       if (!item.result && item.data.sub?.announced) item.result = { status: "listed", id: item.data.id };
       if (!item.result) {

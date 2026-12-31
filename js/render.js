@@ -167,7 +167,7 @@ export function renderSubsLine(report) {
   const [next] = report.soon;
   const right = report.overdue.length ? `<span class="chip chip-up">${report.overdue.length} to confirm</span>`
     : `<span class="muted">${next ? `${esc(next.service)} ${inDays(next.days)}` : report.count ? "" : "none yet"}</span>`;
-  return `${icon("repeat")}<span class="grow">Subscriptions${report.count ? ` <b>${ron(report.month.ron)}</b> <span class="muted">/ month</span>` : ""}</span>${right}${icon("right")}`;
+  return `${icon("repeat")}<span class="grow">Subscriptions${report.count ? ` <b>${ron(report.month.ron)}</b> <span class="muted">/mo</span>` : ""}</span>${right}${icon("right")}`;
 }
 
 export function renderSubs(report, currency) {
