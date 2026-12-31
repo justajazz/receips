@@ -1,5 +1,7 @@
 // HTML for the feed and the statistics. Everything that comes from receipts or Claude is escaped.
 import { icon } from "./icons.js";
+import { needsChoice } from "./pipeline.js";
+import { NO_RECEIPT } from "./receipt.js";
 
 export const esc = (v) => String(v ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[c]);
 
@@ -26,6 +28,9 @@ const ERRORS = {
   bad_code: "The spreadsheet did not accept the access code. Check it in Settings.",
   sheet_page: "The spreadsheet script did not answer. Check that it is deployed for “Anyone”.",
   bad_receipt: "The spreadsheet did not accept this receipt.",
+  bad_action: "The script in the spreadsheet is old. Update it.",
+  bad_category: "This category is not in the spreadsheet.",
+  not_found: "This purchase is no longer in the spreadsheet.",
   bad_image: "This picture cannot be opened. Try a JPEG photo or a screenshot.",
   bad_video: "This video cannot be opened. Take a photo instead.",
   long_video: "The video is longer than a minute.",
@@ -39,7 +44,7 @@ const LOOKS = {
   "Еда": ["#3F9B3A", "food"], "Напитки": ["#0284C7", "drinks"], "Алкоголь": ["#A21CAF", "alcohol"],
   "Товары для дома": ["#B7791F", "home"], "Бытовая химия": ["#0EA5A0", "cleaning"], "Гигиена и косметика": ["#7C6CF2", "hygiene"],
   "Аптека": ["#B91C3C", "pharmacy"], "Одежда": ["#1D4ED8", "clothes"], "Залог за тару (SGR)": ["#9A4A1F", "deposit"],
-  "Табак": ["#EA580C", "tobacco"],
+  "Табак": ["#EA580C", "tobacco"], "Транспорт": ["#4338CA", "transport"],
 };
 const lookOf = (category) => LOOKS[category] ?? ["#5B6B86", "other"];
 const tile = (name, color) => `<span class="tile" style="--c:${color}">${icon(name)}</span>`;
@@ -72,23 +77,42 @@ function files(entry) {
   return `<div class="thumbs">${entry.thumbs.map((t) => (t ? `<img src="${esc(t)}" alt="">` : `<span class="file">${icon("file")}</span>`)).join("")}</div>`;
 }
 
-function receiptCard(item) {
+const title = (data) => data.store || data.items[0].ru;
+const choice = (action, key, label, extra) => `<button class="btn" data-action="${action}" data-key="${esc(key)}" ${extra}>${label}</button>`;
+
+// A receipt that may be a purchase already added without one. It is not saved until the person answers.
+function similarCard({ data, similar }, index) {
+  const [s] = similar;
+  const extra = `data-index="${index}"`;
+  return `<div class="card glass">
+    <div class="card-top">${tile("receipt", "#2F6FEB")}<div class="grow"><div class="name">${esc(title(data))}</div><div class="muted">${esc(data.date)} ${esc(data.time)}</div></div>
+      <div class="sum"><div class="total">${amount(data.total)} ${data.currency === "RON" ? "lei" : esc(data.currency)}</div></div></div>
+    <div class="check">Not saved yet. You already added a similar purchase without a receipt: <b>${esc(s.name)}</b>, ${esc(s.date)}, ${ron(s.ron)} (${eur(s.eur)}).</div>
+    <div class="choices">${choice("similar", "replace", "Replace", extra)}${choice("similar", "both", "Keep both", extra)}</div>
+  </div>`;
+}
+
+function receiptCard(item, index, categories) {
   const { data, result } = item;
+  if (needsChoice(item)) return similarCard(item, index);
   if (!result) return "";
   const factor = data.total ? { ron: result.ron / data.total, eur: result.eur / data.total } : { ron: 0, eur: 0 };
   const groups = new Map();
   for (const i of data.items) groups.set(i.category, (groups.get(i.category) ?? 0) + i.amount);
   const rows = [...groups].map(([key, sum]) => ({ key, ron: sum * factor.ron, eur: sum * factor.eur })).sort((a, b) => b.ron - a.ron);
   const duplicate = result.status === "duplicate";
-  const state = item.removed ? "Deleted from the spreadsheet" : duplicate ? "Already in the spreadsheet, not saved again" : "Saved";
+  const state = item.replaced ? "Replaced by the receipt" : item.removed ? "Deleted from the spreadsheet" : duplicate ? "Already in the spreadsheet, not saved again" : "Saved";
+  const check = data.noReceipt ? data.check.slice(NO_RECEIPT.length).replace(/^; /, "") : data.check;
+  const ask = data.categoryUnclear && !duplicate && !item.removed;
   return `<div class="card glass${item.removed ? " removed" : ""}">
-    <div class="card-top">${tile("receipt", "#2F6FEB")}<div class="grow"><div class="name">${esc(data.store)}</div><div class="muted">${esc(data.date)} ${esc(data.time)}</div></div>
+    <div class="card-top">${tile("receipt", "#2F6FEB")}<div class="grow"><div class="name">${esc(title(data))}</div><div class="muted">${esc(data.date)} ${esc(data.time)}</div></div>
       <div class="sum"><div class="total">${ron(result.ron)}</div><div class="muted">${eur(result.eur)}</div></div></div>
     ${bars(rows, "ron", { tiles: true })}
     <details><summary>${data.items.length} items</summary><table>${data.items.map((i) =>
       `<tr><td>${esc(i.ru)}<div class="muted">${esc(i.ro)}</div></td><td class="num">${amount(i.amount)} ${esc(data.currency)}</td></tr>`).join("")}</table></details>
-    ${data.check ? `<div class="check">Check: ${esc(data.check)}</div>` : ""}
-    <div class="card-bottom"><span class="chip ${duplicate || item.removed ? "chip-quiet" : "chip-ok"}">${state}</span>${duplicate || item.removed ? "" : `<button class="btn" data-action="remove" data-receipt="${esc(result.id)}">${icon("trash")}Delete</button>`}</div>
+    ${check ? `<div class="check">Check: ${esc(check)}</div>` : ""}
+    ${ask ? `<div class="ask">Which category is it?</div><div class="choices">${categories.map((c) => choice("category", c, esc(c), `data-receipt="${esc(result.id)}"`)).join("")}</div>` : ""}
+    <div class="card-bottom"><span class="chips"><span class="chip ${duplicate || item.removed ? "chip-quiet" : "chip-ok"}">${state}</span>${data.noReceipt ? `<span class="chip chip-quiet">No receipt</span>` : ""}</span>${duplicate || item.removed ? "" : `<button class="btn" data-action="remove" data-receipt="${esc(result.id)}">${icon("trash")}Delete</button>`}</div>
   </div>`;
 }
 
@@ -96,7 +120,7 @@ const claudeSays = (text) => `<div class="claude glass">${tile("sparkles", "#7C6
 
 const PROGRESS = { queued: "In the queue…", reading: "Reading the receipt…", saving: "Saving to the spreadsheet…", thinking: "Counting…" };
 
-export function renderEntry(entry) {
+export function renderEntry(entry, categories = []) {
   const parts = [];
   if (entry.kind === "question") parts.push(`<div class="question">${esc(entry.question)}</div>`);
   else parts.push(files(entry), entry.note ? `<div class="question">${esc(entry.note)}</div>` : "");
@@ -105,8 +129,8 @@ export function renderEntry(entry) {
   if (entry.status === "failed") {
     parts.push(`<div class="err"><span>${esc(errorText(entry.error))}</span><button class="btn" data-action="retry">Try again</button></div>`);
   }
-  if (entry.status === "unreadable") parts.push(`<div class="err"><span>Nothing was saved. ${esc(entry.problem || "No receipt found.")}</span></div>`);
-  parts.push(...(entry.receipts ?? []).map(receiptCard));
+  if (entry.status === "unreadable") parts.push(`<div class="err"><span>Nothing was saved. ${esc(entry.problem || "No receipt or payment found.")}</span></div>`);
+  parts.push(...(entry.receipts ?? []).map((item, i) => receiptCard(item, i, categories)));
   if (entry.answer) parts.push(claudeSays(entry.answer));
   if (entry.comment) parts.push(claudeSays(entry.comment));
   return `<article class="entry" data-id="${esc(entry.id)}">${parts.join("")}</article>`;

@@ -4,7 +4,8 @@ import { openDb } from "./storage.js";
 import { createSheet, parseConnection } from "./sheet.js";
 import { AppError, isTemporary, toAppError, buildReading, buildComment, buildAnswer, readReceipts, comment, answer } from "./claude.js";
 import { DEFAULT_CATEGORIES } from "./prompt.js";
-import { processReceipts } from "./pipeline.js";
+import { processReceipts, needsChoice } from "./pipeline.js";
+import { normalizeReceipt, expensesToRaw, findSimilar } from "./receipt.js";
 import { prepareFiles, takeFile, pickFiles } from "./media.js";
 import { commentData, monthReport, monthOf, shiftMonth, queryPurchases } from "./stats.js";
 import { claudeCost, loadSpend, recordSpend, formatUsd } from "./spend.js";
@@ -66,8 +67,16 @@ async function refresh() {
 
 const deps = {
   prepare: prepareFiles,
-  read: async (parts, { recheck, note }) => readReceipts(await claude(), buildReading({ model: state.settings.model, parts, categories: categories(), note, recheck }), { onUsage }),
-  save: (receipt) => state.sheet.save(receipt),
+  read: async (parts, { recheck, note }) => readReceipts(await claude(), buildReading({ model: state.settings.model, parts, categories: categories(), today: today(), note, recheck }), { onUsage }),
+  similar: async (receipt) => {
+    await refresh();
+    return findSimilar(receipt, state.data);
+  },
+  save: async (receipt, options) => {
+    const reply = await state.sheet.save(receipt, options);
+    if (options.replaces && reply.status === "saved") await markReplaced(options.replaces);
+    return reply;
+  },
   comment: async (ids) => {
     await refresh();
     return comment(await claude(), buildComment({ model: state.settings.model, data: commentData(state.data, ids, today()) }), { onUsage });
@@ -77,6 +86,24 @@ const deps = {
   categories,
 };
 
+// The card of a purchase that a receipt has replaced must not offer Delete any more.
+async function markReplaced(id) {
+  for (const entry of state.entries) {
+    const item = entry.receipts?.find((r) => r.result?.id === id);
+    if (!item) continue;
+    Object.assign(item, { removed: true, replaced: true });
+    await deps.store(entry);
+  }
+}
+
+function recentlySaved() {
+  return state.entries.filter((e) => e.kind === "question" && e.receipts).slice(-4).flatMap((e) =>
+    e.receipts.filter((r) => r.result && !r.removed).map((r) => ({
+      message: e.question, what: r.data.items[0].ru, amount: r.data.total, currency: r.data.currency, date: r.data.date,
+    })));
+}
+
+// A typed message: a question to the spreadsheet, or a purchase to save.
 async function processQuestion(entry) {
   Object.assign(entry, { status: "thinking", error: null });
   await deps.store(entry);
@@ -86,11 +113,19 @@ async function processQuestion(entry) {
     const dates = state.data.items.map((i) => i.date).sort();
     const context = {
       today: today(), first_purchase: dates[0] ?? null, last_purchase: dates.at(-1) ?? null,
-      categories: categories().map((c) => c.name), stores: [...new Set(state.data.items.map((i) => i.store))].slice(0, 60),
+      categories: categories().map((c) => c.name), stores: [...new Set(state.data.items.map((i) => i.store))].filter(Boolean).slice(0, 60),
+      recently_saved: recentlySaved(),
     };
-    entry.answer = await answer(await claude(), buildAnswer({ model: state.settings.model, question: entry.question, history, context }),
-      { onUsage, query: (args) => queryPurchases(state.data.items, args) });
-    entry.status = "done";
+    entry.answer = await answer(await claude(), buildAnswer({ model: state.settings.model, question: entry.question, history, context, categories: categories() }), {
+      onUsage,
+      query: (args) => queryPurchases(state.data.items, args),
+      add: (input) => {
+        entry.receipts = expensesToRaw(input).map((raw, i) => ({
+          data: normalizeReceipt(raw, { id: `${entry.id}-${i + 1}`, today: today(), categories: categories() }).receipt, result: null, typed: true,
+        }));
+      },
+    });
+    entry.status = entry.receipts ? "saving" : "done";
   } catch (err) {
     const error = toAppError(err);
     Object.assign(entry, { status: isTemporary(error) ? "waiting" : "failed", error: error.code });
@@ -106,7 +141,7 @@ async function runQueue() {
     for (;;) {
       const entry = state.entries.find((e) => OPEN.has(e.status));
       if (!entry) break;
-      if (entry.kind === "question") await processQuestion(entry);
+      if (entry.kind === "question" && !entry.receipts) await processQuestion(entry);
       else await processReceipts(entry, deps);
       if (entry.status === "waiting") break;
     }
@@ -136,7 +171,13 @@ async function addFiles(list) {
     }
   }
   if (!taken.length) return;
-  if (state.settings.sendNow) return sendFiles(taken, "");
+  if (state.settings.sendNow) {
+    // Text typed before the photo was chosen is a note to it.
+    const note = $("input").value.trim();
+    $("input").value = "";
+    grow();
+    return sendFiles(taken, note);
+  }
   state.pending.push(...taken);
   drawPending();
 }
@@ -165,6 +206,8 @@ function drawPending() {
 
 // ---------- drawing ----------
 
+const view = (entry) => renderEntry(entry, categories().map((c) => c.name));
+
 function drawFeed() {
   const ready = isReady(state.settings);
   $("composer").hidden = !ready;
@@ -172,8 +215,8 @@ function drawFeed() {
   drawMonth();
   $("feed").innerHTML = !ready
     ? `<div class="empty glass"><p><b>Send a photo of a receipt.</b><br>It goes to your spreadsheet by itself.</p><button class="btn primary wide" data-action="open-settings">Connect</button><button class="btn" data-action="demo-on">Try demo</button></div>`
-    : state.entries.length ? state.entries.slice(-FEED_LIMIT).map(renderEntry).join("")
-      : `<div class="empty"><p>Send a photo, a screenshot, a video or a PDF of a receipt.<br>Or ask: «сколько ушло на еду в этом месяце?»</p></div>`;
+    : state.entries.length ? state.entries.slice(-FEED_LIMIT).map(view).join("")
+      : `<div class="empty"><p>Send a photo, a screenshot, a video or a PDF of a receipt.<br>No receipt? Type it: «такси 30 лей».<br>Or ask: «сколько ушло на еду в этом месяце?»</p></div>`;
   $("feed").scrollTop = $("feed").scrollHeight;
 }
 
@@ -183,7 +226,7 @@ function draw(entry) {
   const feed = $("feed");
   const atEnd = feed.scrollHeight - feed.scrollTop - feed.clientHeight < 120;
   const open = old.querySelector("details")?.open;
-  old.outerHTML = renderEntry(entry);
+  old.outerHTML = view(entry);
   if (open) feed.querySelector(`[data-id="${CSS.escape(entry.id)}"] details`)?.setAttribute("open", "");
   if (atEnd) feed.scrollTop = feed.scrollHeight;
 }
@@ -235,6 +278,29 @@ async function removeReceipt(entry, id) {
   }
 }
 
+async function chooseCategory(entry, id, category) {
+  const item = entry.receipts.find((r) => r.result?.id === id);
+  try {
+    await state.sheet.setCategory(id, category);
+    item.data.items.forEach((i) => Object.assign(i, { category, subcategory: "" }));
+    item.data.categoryUnclear = false;
+    await deps.store(entry);
+    await refresh();
+  } catch (err) {
+    toast(errorText(toAppError(err).code));
+  }
+}
+
+// The answer to "is it the purchase you added without a receipt?"
+async function chooseSimilar(entry, index, choice) {
+  const item = entry.receipts[index];
+  if (!item || !needsChoice(item)) return;
+  item.choice = choice;
+  Object.assign(entry, { status: "queued", error: null });
+  await deps.store(entry);
+  runQueue();
+}
+
 async function onFeed(event) {
   const button = event.target.closest("[data-action]");
   if (!button) return;
@@ -243,6 +309,12 @@ async function onFeed(event) {
   if (action === "open-settings") open("settings");
   else if (action === "demo-on") changeDemo(true);
   else if (action === "remove") await removeReceipt(entry, button.dataset.receipt);
+  else if (action === "category") {
+    // One tap is enough: a second one would write to the spreadsheet again.
+    button.closest(".choices").querySelectorAll("button").forEach((b) => { b.disabled = true; });
+    await chooseCategory(entry, button.dataset.receipt, button.dataset.key);
+    draw(entry);
+  } else if (action === "similar") await chooseSimilar(entry, Number(button.dataset.index), button.dataset.key);
   else if (action === "retry") {
     Object.assign(entry, { status: "queued", error: null });
     await deps.store(entry);

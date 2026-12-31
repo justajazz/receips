@@ -3,9 +3,21 @@
 import { normalizeReceipt, betterReading } from "./receipt.js";
 import { toAppError, isTemporary } from "./claude.js";
 
-// deps: prepare(files, {detail}), read(parts, {recheck, note}), save(receipt), comment(ids), store(entry),
-//       today(), categories()
+// deps: prepare(files, {detail}), read(parts, {recheck, note}), similar(receipt), save(receipt, options), comment(ids),
+//       store(entry), today(), categories()
+// entry.receipts: { data, result, typed, similar, choice }. A receipt that looks like a purchase already added without
+// a receipt gets "similar" and is not saved until the person makes a choice: "replace" or "both".
+export const needsChoice = (item) => !item.result && Boolean(item.similar?.length) && !item.choice;
+
+function saveOptions({ typed, similar, choice }) {
+  if (typed) return { force: true };
+  if (!choice) return {};
+  const ignore = similar.map((s) => s.id);
+  return choice === "replace" ? { ignore, replaces: ignore[0] } : { ignore };
+}
+
 export async function processReceipts(entry, deps) {
+  let saved = false;
   const update = async (patch) => {
     Object.assign(entry, patch);
     await deps.store(entry);
@@ -24,8 +36,14 @@ export async function processReceipts(entry, deps) {
     await update({ status: "saving", error: null });
     for (const item of entry.receipts) {
       if (item.result) continue;
-      const answer = await deps.save(item.data);
+      if (!item.typed && !item.choice) item.similar = await deps.similar(item.data);
+      if (needsChoice(item)) {
+        await deps.store(entry);
+        continue;
+      }
+      const answer = await deps.save(item.data, saveOptions(item));
       item.result = { status: answer.status, ...answer.receipt };
+      saved = true;
       await deps.store(entry);
     }
     await update({ status: "done", files: [] });
@@ -35,8 +53,8 @@ export async function processReceipts(entry, deps) {
     return entry;
   }
 
-  const newIds = entry.receipts.filter((r) => r.result.status === "saved").map((r) => r.result.id);
-  if (newIds.length) {
+  const newIds = entry.receipts.filter((r) => r.result?.status === "saved" && !r.removed).map((r) => r.result.id);
+  if (newIds.length && (saved || !entry.comment)) {
     try {
       await update({ comment: await deps.comment(newIds) });
     } catch {

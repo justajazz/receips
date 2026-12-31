@@ -2,8 +2,8 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import { readFileSync, readdirSync } from "node:fs";
-import { buildReading, answer, readReceipts, toAppError, AppError } from "../js/claude.js";
-import { DEFAULT_CATEGORIES, receiptSchema } from "../js/prompt.js";
+import { buildReading, buildAnswer, answer, readReceipts, toAppError, AppError } from "../js/claude.js";
+import { DEFAULT_CATEGORIES, receiptSchema, expenseTool } from "../js/prompt.js";
 import { createSheet, parseConnection } from "../js/sheet.js";
 import { fitSize, slices, frameCount, sharpness, kindOf } from "../js/media.js";
 import { claudeCost, addSpend } from "../js/spend.js";
@@ -25,6 +25,7 @@ test("every object in the schema is closed", () => {
     if (s.items) walk(s.items);
   };
   walk(receiptSchema(DEFAULT_CATEGORIES));
+  walk(expenseTool(DEFAULT_CATEGORIES).input_schema);
 });
 test("the tool loop returns results and keeps Claude's blocks unchanged", async () => {
   const content = [{ type: "thinking", thinking: "", signature: "s" }, { type: "tool_use", id: "t", name: "query_purchases", input: { text: "x" } }];
@@ -88,4 +89,31 @@ test("the page is tied to the window, not to dvh, so the header stays on screen"
   const css = readFileSync("css/app.css", "utf8").replace(/\/\*[\s\S]*?\*\//g, "");
   assert.ok(!css.includes("dvh"));
   assert.match(css, /body \{ position: fixed; inset: 0; overflow: hidden; \}/);
+});
+test("a typed purchase is taken in one request", async () => {
+  const input = { expenses: [{ what: "Такси" }] };
+  const c = client({ stop_reason: "tool_use", content: [{ type: "tool_use", id: "t", name: "add_expenses", input }], usage: {} });
+  const got = [];
+  assert.equal(await answer(c, { messages: [] }, { add: (x) => got.push(x) }), "");
+  assert.deepEqual([got, c.beta.messages.log.length], [[input], 1]);
+});
+test("a purchase that cannot be saved goes back to Claude", async () => {
+  const c = client({ stop_reason: "tool_use", content: [{ type: "tool_use", id: "t", name: "add_expenses", input: {} }], usage: {} },
+    { stop_reason: "end_turn", content: [{ type: "text", text: "Сколько стоило такси?" }], usage: {} });
+  assert.equal(await answer(c, { messages: [] }, { add: () => { throw new Error("no amount"); } }), "Сколько стоило такси?");
+  assert.equal(c.beta.messages.log[1].messages[1].content[0].is_error, true);
+});
+test("requests carry the categories and today's date", () => {
+  const p = buildAnswer({ model: "sonnet", question: "?", history: [], context: {}, categories: DEFAULT_CATEGORIES });
+  assert.deepEqual(p.tools.map((t) => t.name), ["query_purchases", "add_expenses"]);
+  assert.ok(p.system.includes("Транспорт"));
+  assert.ok(buildReading({ model: "sonnet", parts, categories: DEFAULT_CATEGORIES, today: "2026-12-31" }).messages[0].content.at(-1).text.includes("2026-12-31"));
+});
+test("cards: an unclear category, a question about a similar purchase, a mark", () => {
+  const data = { store: "E-Fum", date: "2026-12-30", time: "14:34", currency: "RON", total: 81, check: "No receipt", noReceipt: true, categoryUnclear: true, items: [{ ru: "Покупка", ro: "E-Fum", category: "Другое", amount: 81 }] };
+  const card = (item) => renderEntry({ id: "1", kind: "receipt", status: "done", receipts: [item] }, ["Табак", "<b>"]);
+  const saved = card({ data, result: { status: "saved", id: "x", ron: 81, eur: 15 } });
+  assert.ok(saved.includes('data-key="Табак"') && saved.includes("No receipt") && !saved.includes("Check:") && !saved.includes("<b>\""));
+  const asked = card({ data, result: null, similar: [{ id: "t", name: "<i>", date: "2026-12-30", ron: 80, eur: 15 }] });
+  assert.ok(asked.includes('data-key="replace"') && asked.includes('data-key="both"') && !asked.includes("<i>"));
 });

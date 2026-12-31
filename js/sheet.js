@@ -35,7 +35,10 @@ export function createSheet({ url, code, fetch: send = globalThis.fetch.bind(glo
   }
   return {
     load: () => call("data"),
-    save: (receipt) => call("save", { receipt }),
+    // options: force saves even if the same purchase exists; ignore lists ids that do not count as the same purchase;
+    // replaces is the id of a purchase to delete once the receipt is saved.
+    save: (receipt, options = {}) => call("save", { receipt, ...options }),
+    setCategory: (id, category) => call("category", { id, category }),
     remove: (id) => call("delete", { id }),
   };
 }

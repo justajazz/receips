@@ -14,7 +14,7 @@ function load({ ecb = () => ({ code: 200, text: CSV }) } = {}) {
       rows, getLastRow: () => rows.length, getMaxRows: () => 1000, insertRowsAfter() {}, deleteRow: (n) => rows.splice(n - 1, 1),
       getRange: (r, c, n, w) => ({
         getValues: () => Array.from({ length: n }, (_, i) => Array.from({ length: w }, (_, j) => rows[r - 1 + i]?.[c - 1 + j] ?? "")),
-        setValues: (v) => v.forEach((line, i) => { rows[r - 1 + i] = line.map((x) => (typeof x === "string" && x.startsWith("'") ? x.slice(1) : x)); }),
+        setValues: (v) => v.forEach((line, i) => { const row = (rows[r - 1 + i] ??= []); line.forEach((x, j) => { row[c - 1 + j] = typeof x === "string" && x.startsWith("'") ? x.slice(1) : x; }); }),
       }),
     };
   };
@@ -80,4 +80,44 @@ test("data and delete", () => {
   assert.deepEqual([d.items.length, d.receipts[0].date, d.categories[0].subcategories], [2, "2026-12-27", ["Мясо и рыба", "Прочее"]]);
   assert.equal(post({ action: "delete", id: "a-1" }).deleted, 2);
   assert.deepEqual([sheets.Items.rows.length, sheets.Receipts.rows.length], [1, 1]);
+});
+test("typed purchases are saved even when the same one exists", () => {
+  const { post, sheets } = load();
+  const bus = (id) => receipt({ id, time: "", check: "No receipt" });
+  post({ action: "save", receipt: bus("a-1"), force: true });
+  assert.equal(post({ action: "save", receipt: bus("b-1"), force: true }).status, "saved");
+  assert.equal(sheets.Receipts.rows.length, 3);
+});
+test("a receipt replaces the purchase added without one", () => {
+  const { post, sheets } = load();
+  post({ action: "save", receipt: receipt({ id: "typed", time: "", check: "No receipt" }) });
+  assert.equal(post({ action: "save", receipt: receipt() }).status, "duplicate");
+  const body = { action: "save", receipt: receipt(), ignore: ["typed"], replaces: "typed" };
+  assert.equal(post(body).status, "saved");
+  assert.equal(post(body).status, "saved", "sent again after a lost answer");
+  assert.deepEqual(sheets.Receipts.rows.slice(1).map((r) => r[0]), ["a-1"]);
+  assert.deepEqual(sheets.Items.rows.slice(1).map((r) => r[14]), ["a-1", "a-1"]);
+});
+test("keep both saves next to the purchase without a receipt, but not twice", () => {
+  const { post, sheets } = load();
+  post({ action: "save", receipt: receipt({ id: "typed", time: "", check: "No receipt" }) });
+  assert.equal(post({ action: "save", receipt: receipt(), ignore: ["typed"] }).status, "saved");
+  assert.equal(post({ action: "save", receipt: receipt({ id: "again" }), ignore: ["typed"] }).status, "duplicate");
+  assert.equal(sheets.Receipts.rows.length, 3);
+});
+test("a failed rate keeps the purchase that was to be replaced", () => {
+  const { post, sheets } = load({ ecb: () => ({ code: 500, text: "" }) });
+  sheets.Receipts.rows.push(["typed", "2026-12-27"]);
+  assert.equal(post({ action: "save", receipt: receipt(), ignore: ["typed"], replaces: "typed" }).error, "rate_unavailable");
+  assert.equal(sheets.Receipts.rows.length, 2);
+});
+test("the category of a purchase is changed", () => {
+  const { post, sheets } = load();
+  post({ action: "save", receipt: receipt() });
+  post({ action: "save", receipt: receipt({ id: "b-1", date: "2026-12-26" }) });
+  assert.equal(post({ action: "category", id: "b-1", category: "Другое" }).changed, 2);
+  assert.deepEqual(sheets.Items.rows.slice(1).map((r) => r[4]), ["Еда", "Еда", "Другое", "Другое"]);
+  assert.equal(sheets.Items.rows[3][3], "Хлеб", "the other columns stay");
+  assert.equal(post({ action: "category", id: "b-1", category: "X" }).error, "bad_category");
+  assert.equal(post({ action: "category", id: "zz", category: "Еда" }).error, "not_found");
 });

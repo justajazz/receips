@@ -1,6 +1,6 @@
 # Receips
 
-An installable web app that saves shopping receipts to a Google spreadsheet. Send a photo, a screenshot, a short video or a PDF of a receipt: Claude reads it, sorts the products into categories, and the app writes them to the spreadsheet in lei and euro and shows statistics.
+An installable web app that saves shopping receipts to a Google spreadsheet. Send a photo, a screenshot, a short video or a PDF of a receipt: Claude reads it, sorts the products into categories, and the app writes them to the spreadsheet in lei and euro and shows statistics. A purchase without a receipt can be typed in ("taxi 30 lei") or added from a payment screenshot.
 
 Everything is personal: the app works with your own Claude API key and your own spreadsheet. The key, the script address and the access code are kept only in the browser of your device. There is no server in between.
 

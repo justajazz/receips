@@ -31,3 +31,8 @@ test("the comment compares the same days of last month", () => {
   assert.equal(commentData(data, ["2026-12-01"], "2026-12-05").same_days_last_month.ron, 0);
   assert.equal(commentData(data, ["2026-12-01"], "2026-12-28").same_days_last_month.ron, 5);
 });
+test("purchases without a receipt have no price to compare", () => {
+  const rides = { items: [row("2026-12-01", "Такси", 30), row("2026-12-27", "Такси", 45)], receipts: ["2026-12-01", "2026-12-27"].map((id) => ({ id, date: id, store: "", ron: 1, eur: 1, check: "No receipt" })) };
+  assert.equal(monthReport(rides, "2026-12").prices.length, 0);
+  assert.equal(monthReport({ ...rides, receipts: rides.receipts.map((r) => ({ ...r, check: "" })) }, "2026-12").prices.length, 1);
+});

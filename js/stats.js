@@ -1,5 +1,5 @@
 // Totals and comparisons over the saved purchases. Works on plain arrays, no browser and no network.
-import { round2 } from "./receipt.js";
+import { round2, isNoReceipt } from "./receipt.js";
 
 const LIST_LIMIT = 60;
 
@@ -88,6 +88,12 @@ export function priceChanges(items, { month = "", receiptIds = null } = {}) {
   return changes.sort((a, b) => Math.abs(b.percent) - Math.abs(a.percent));
 }
 
+// Without a receipt there is only a sum, not a price: a longer taxi ride is not a more expensive one.
+function pricedItems(data) {
+  const skip = new Set(data.receipts.filter((r) => isNoReceipt(r.check)).map((r) => r.id));
+  return data.items.filter((i) => !skip.has(i.receiptId));
+}
+
 // What Claude sees when it comments on a new receipt.
 export function commentData(data, receiptIds, today) {
   const month = monthOf(today);
@@ -104,7 +110,7 @@ export function commentData(data, receiptIds, today) {
     this_month: { ...total(thisMonth), by_category: groupBy(thisMonth, KEYS.category) },
     same_days_last_month: { ...total(sameDays), by_category: groupBy(sameDays, KEYS.category) },
     last_month_total: total(items.filter((r) => monthOf(r.date) === previous)),
-    price_changes: priceChanges(items, { receiptIds }).slice(0, 5),
+    price_changes: priceChanges(pricedItems(data), { receiptIds }).slice(0, 5),
   };
 }
 
@@ -129,7 +135,7 @@ export function monthReport(data, month) {
     subcategories: groupBy(items, KEYS.subcategory),
     stores: groupBy(items, KEYS.store),
     products: groupBy(items, KEYS.product).slice(0, 10),
-    prices: priceChanges(data.items, { month }).slice(0, 10),
+    prices: priceChanges(pricedItems(data), { month }).slice(0, 10),
     months,
   };
 }

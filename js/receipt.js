@@ -3,6 +3,11 @@
 export const TOLERANCE = 0.05;
 const MAX_AGE_DAYS = 730;
 const DAY = 86_400_000;
+const OTHER = "Другое";
+
+// The mark in the Check column of a purchase that was typed in or read from a payment screenshot.
+export const NO_RECEIPT = "No receipt";
+export const isNoReceipt = (check) => String(check ?? "").startsWith(NO_RECEIPT);
 
 export const round2 = (n) => Math.round((n + (n < 0 ? -1e-9 : 1e-9)) * 100) / 100;
 const num = (v) => (Number.isFinite(Number(v)) ? Number(v) : 0);
@@ -36,9 +41,10 @@ export function shareDiscount(amounts, discount) {
 }
 
 export function normalizeReceipt(raw, { id, today, categories }) {
-  const notes = [];
+  const noReceipt = raw.no_receipt === true;
+  const notes = noReceipt ? [NO_RECEIPT] : [];
   const names = categories.map((c) => c.name);
-  const other = names.includes("Другое") ? "Другое" : names.at(-1);
+  const other = names.includes(OTHER) ? OTHER : names.at(-1);
   const rawItems = (raw.items ?? []).filter((item) => (item.name_original || item.name_ru) && num(item.amount) !== 0);
   const discount = Math.abs(num(raw.receipt_discount));
   const amounts = shareDiscount(rawItems.map((item) => round2(num(item.amount))), discount);
@@ -73,7 +79,7 @@ export function normalizeReceipt(raw, { id, today, categories }) {
   return {
     receipt: {
       id,
-      store: (raw.store || "Unknown store").trim(),
+      store: (raw.store || (noReceipt ? "" : "Unknown store")).trim(),
       address: (raw.address ?? "").trim(),
       receiptNo: (raw.receipt_no ?? "").trim(),
       date: dateProblem ? today : raw.date,
@@ -81,10 +87,57 @@ export function normalizeReceipt(raw, { id, today, categories }) {
       currency: /^[A-Z]{3}$/.test(raw.currency ?? "") ? raw.currency : "RON",
       total,
       check: notes.join("; "),
+      noReceipt,
+      categoryUnclear: noReceipt && raw.category_unclear === true,
       items,
     },
     mismatch,
   };
+}
+
+// Purchases typed in the chat, in the shape of what Claude reads from a photo.
+export function expensesToRaw(input) {
+  const expenses = Array.isArray(input?.expenses) ? input.expenses : [];
+  if (!expenses.length) throw new Error("No expenses given.");
+  return expenses.map((e) => {
+    if (!(num(e.amount) > 0)) throw new Error("The amount must be more than 0. Ask the person for it.");
+    if (!e.what?.trim()) throw new Error("Say what was bought.");
+    return {
+      store: e.store, address: "", date: e.date, time: e.time, receipt_no: "", currency: e.currency, receipt_discount: 0, total: e.amount,
+      no_receipt: true, category_unclear: e.category_unclear,
+      items: [{
+        name_original: e.what, name_ru: e.what, quantity: 1, unit: "pcs", unit_price: e.amount, discount: 0, amount: e.amount,
+        category: e.category, subcategory: e.subcategory,
+      }],
+    };
+  });
+}
+
+const CLOSE = 0.2;
+
+// Saved purchases without a receipt that may be the same purchase as this receipt, the closest first.
+// A typed amount is often approximate, so up to 20% apart is close when the shop or the category is the same.
+export function findSimilar(receipt, data) {
+  const categoriesOf = (items) => new Set(items.map((i) => i.category).filter((c) => c !== OTHER));
+  const own = categoriesOf(receipt.items);
+  const name = receipt.store.toLowerCase();
+  return data.receipts.flatMap((r) => {
+    if (r.id === receipt.id || !isNoReceipt(r.check)) return [];
+    if (Math.abs(Date.parse(r.date) - Date.parse(receipt.date)) > DAY) return [];
+    let gap;
+    if (r.currency === receipt.currency) gap = Math.abs(r.total - receipt.total) / Math.max(r.total, receipt.total);
+    else {
+      const lei = receipt.currency === "RON" ? receipt.total : receipt.currency === "EUR" ? receipt.total * r.rate : 0;
+      if (!lei) return [];
+      gap = Math.abs(r.ron - lei) / Math.max(r.ron, lei);
+    }
+    const other = r.store.toLowerCase();
+    const sameStore = Boolean(name && other) && (name.includes(other) || other.includes(name));
+    const items = data.items.filter((i) => i.receiptId === r.id);
+    const sameCategory = [...categoriesOf(items)].some((c) => own.has(c));
+    if (!(gap < 0.0005 || (gap <= CLOSE && (sameStore || sameCategory)))) return [];
+    return [{ id: r.id, name: r.store || items[0]?.ru || "", date: r.date, ron: r.ron, eur: r.eur, gap }];
+  }).sort((a, b) => a.gap - b.gap);
 }
 
 // Two readings of the same photos: keep the one whose sums fit better.

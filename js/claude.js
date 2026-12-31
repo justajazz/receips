@@ -1,6 +1,6 @@
 // Builds the Claude requests, sends them and turns failures into codes the app can act on.
 // The SDK is not imported here: the app loads it only when it is needed, so the app opens offline.
-import { readingPrompt, receiptSchema, RECHECK_NOTE, COMMENT_PROMPT, ANSWER_PROMPT, QUERY_TOOL } from "./prompt.js";
+import { readingPrompt, receiptSchema, RECHECK_NOTE, COMMENT_PROMPT, answerPrompt, expenseTool, QUERY_TOOL } from "./prompt.js";
 
 export const MODELS = { sonnet: "claude-sonnet-5-6", haiku: "claude-haiku-5-5", opus: "claude-opus-5-6" };
 
@@ -52,12 +52,13 @@ function partBlocks(parts) {
   ]);
 }
 
-export function buildReading({ model, parts, categories, note = "", recheck = false }) {
+export function buildReading({ model, parts, categories, today, note = "", recheck = false }) {
   const params = baseParams(model, "medium", 16000);
   params.system = readingPrompt(categories);
   params.output_config.format = { type: "json_schema", schema: receiptSchema(categories) };
   const text = [
     "Read the receipts in these files.",
+    today ? `Today is ${today}.` : "",
     recheck ? RECHECK_NOTE : "",
     note ? `The person added this note about the purchase: ${note}` : "",
   ].filter(Boolean).join("\n");
@@ -72,10 +73,10 @@ export function buildComment({ model, data }) {
   return params;
 }
 
-export function buildAnswer({ model, question, history, context }) {
+export function buildAnswer({ model, question, history, context, categories }) {
   const params = baseParams(model, "low", 16000);
-  params.system = ANSWER_PROMPT;
-  params.tools = [QUERY_TOOL];
+  params.system = answerPrompt(categories);
+  params.tools = [QUERY_TOOL, expenseTool(categories)];
   params.messages = [
     ...history.flatMap((h) => [{ role: "user", content: h.question }, { role: "assistant", content: h.answer }]),
     { role: "user", content: `<context>\n${JSON.stringify(context)}\n</context>\n\n${question}` },
@@ -117,18 +118,27 @@ export async function comment(client, params, { onUsage } = {}) {
   return textOf(await request(client, params, onUsage));
 }
 
-export async function answer(client, params, { onUsage, query }) {
+// Returns the text of the answer, or "" when the message was a purchase and add() has taken it.
+export async function answer(client, params, { onUsage, query, add }) {
   const messages = [...params.messages];
   for (let round = 0; round < MAX_TOOL_ROUNDS; round += 1) {
     const response = await request(client, { ...params, messages }, onUsage);
     if (response.stop_reason !== "tool_use") return textOf(response);
+    let added = false;
     const results = response.content.filter((b) => b.type === "tool_use").map((call) => {
       try {
+        if (call.name === "add_expenses") {
+          add(call.input);
+          added = true;
+          return null;
+        }
         return { type: "tool_result", tool_use_id: call.id, content: JSON.stringify(query(call.input)) };
       } catch (err) {
         return { type: "tool_result", tool_use_id: call.id, content: String(err?.message ?? err), is_error: true };
       }
     });
+    // The cards show what was saved, so a second paid answer is not needed.
+    if (added) return "";
     messages.push({ role: "assistant", content: response.content }, { role: "user", content: results });
   }
   throw new AppError("too_many_steps");

@@ -6,7 +6,7 @@
  * @OnlyCurrentDoc
  */
 
-const SCRIPT_VERSION = 1;
+const SCRIPT_VERSION = 2;
 const ITEM_COLUMNS = 15;
 const RECEIPT_COLUMNS = 14;
 
@@ -62,7 +62,8 @@ function doPost(e) {
     if (!code || request.code !== code) return json_({ ok: false, error: "bad_code" });
     switch (request.action) {
       case "data": return json_(readAll_());
-      case "save": return json_(withLock_(() => saveReceipt_(request.receipt)));
+      case "save": return json_(withLock_(() => saveReceipt_(request.receipt, request)));
+      case "category": return json_(withLock_(() => setCategory_(request.id, request.category)));
       case "delete": return json_(withLock_(() => deleteReceipt_(request.id)));
       default: return json_({ ok: false, error: "bad_action" });
     }
@@ -156,15 +157,21 @@ function findDuplicate_(receipt, saved) {
     (!r.time || !receipt.time || r.time === receipt.time)) || null;
 }
 
-function saveReceipt_(receipt) {
+// options.force: save even if the same purchase is there (typed purchases: two bus tickets a day are normal).
+// options.ignore: ids that are not counted as the same purchase. options.replaces: an id to delete after saving.
+function saveReceipt_(receipt, options) {
   if (!receipt || !receipt.id || !/^\d{4}-\d{2}-\d{2}$/.test(receipt.date) || !Array.isArray(receipt.items) || !receipt.items.length) {
     return { ok: false, error: "bad_receipt" };
   }
   const saved = readReceipts_();
   // The phone sends again when it did not hear the answer: the same id is the same receipt.
   const same = saved.find((r) => r.id === receipt.id);
-  if (same) return { ok: true, status: "saved", receipt: same };
-  const duplicate = findDuplicate_(receipt, saved);
+  if (same) {
+    if (options.replaces && options.replaces !== receipt.id) deleteReceipt_(options.replaces);
+    return { ok: true, status: "saved", receipt: same };
+  }
+  const ignore = Array.isArray(options.ignore) ? options.ignore : [];
+  const duplicate = options.force ? null : findDuplicate_(receipt, saved.filter((r) => ignore.indexOf(r.id) < 0));
   if (duplicate) return { ok: true, status: "duplicate", receipt: duplicate };
 
   const rates = ratesFor_(receipt.date, receipt.currency, saved);
@@ -190,6 +197,7 @@ function saveReceipt_(receipt) {
     receipt.id, date, text_(row.time), text_(receipt.store), text_(receipt.address), text_(receipt.receiptNo), row.items, total,
     receipt.currency, rates.ron, row.ron, row.eur, text_(row.check), new Date(),
   ]]);
+  if (options.replaces) deleteReceipt_(options.replaces);
   return { ok: true, status: "saved", receipt: row };
 }
 
@@ -211,6 +219,21 @@ function convert_(amounts, factor) {
     result[largest] = round2_(result[largest] + diff);
   }
   return result;
+}
+
+// Moves every line of a purchase to another category from the Categories sheet.
+function setCategory_(id, category) {
+  if (!id) return { ok: false, error: "bad_receipt" };
+  const known = rows_(sheet_("Categories"), 3).some((r) => String(r[0]).trim() === category);
+  if (!known) return { ok: false, error: "bad_category" };
+  const sheet = sheet_("Items");
+  let changed = 0;
+  rows_(sheet, ITEM_COLUMNS).forEach((r, i) => {
+    if (String(r[14]) !== String(id)) return;
+    sheet.getRange(i + 2, 5, 1, 2).setValues([[text_(category), ""]]);
+    changed += 1;
+  });
+  return changed ? { ok: true, changed: changed } : { ok: false, error: "not_found" };
 }
 
 function deleteReceipt_(id) {
