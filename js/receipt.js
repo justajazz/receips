@@ -5,6 +5,14 @@ const MAX_AGE_DAYS = 730;
 const DAY = 86_400_000;
 const OTHER = "Другое";
 
+// Payments of these categories are also kept in the list of subscriptions.
+export const SUBSCRIPTIONS = "Подписки";
+export const DONATIONS = "Донаты";
+export const TOP_UPS = "Пополнения API";
+export const isRegular = (category) => category === SUBSCRIPTIONS || category === DONATIONS;
+const plain = (name) => String(name ?? "").toLowerCase().replace(/[^\p{L}\p{N}]+/gu, "");
+export const sameName = (a, b) => plain(a) !== "" && plain(a) === plain(b);
+
 // The mark in the Check column of a purchase that was typed in or read from a payment screenshot.
 export const NO_RECEIPT = "No receipt";
 export const isNoReceipt = (check) => String(check ?? "").startsWith(NO_RECEIPT);
@@ -40,12 +48,27 @@ export function shareDiscount(amounts, discount) {
   return result;
 }
 
+// "unclear" with a stated next date is often clear after all.
+function periodOf(raw, date) {
+  if (["monthly", "quarterly", "yearly"].includes(raw.period)) return raw.period;
+  if (raw.announced !== true && isRealDate(raw.next_charge)) {
+    const days = (Date.parse(raw.next_charge) - Date.parse(date)) / DAY;
+    if (days >= 27 && days <= 32) return "monthly";
+    if (days >= 88 && days <= 93) return "quarterly";
+    if (days >= 363 && days <= 367) return "yearly";
+  }
+  return raw.period === "unclear" || raw.announced === true ? "unclear" : "once";
+}
+
 export function normalizeReceipt(raw, { id, today, categories }) {
   const noReceipt = raw.no_receipt === true;
   const notes = noReceipt ? [NO_RECEIPT] : [];
   const names = categories.map((c) => c.name);
   const other = names.includes(OTHER) ? OTHER : names.at(-1);
-  const rawItems = (raw.items ?? []).filter((item) => (item.name_original || item.name_ru) && num(item.amount) !== 0);
+  const regular = (raw.items ?? []).some((item) => isRegular(item.category) && names.includes(item.category));
+  // A coming charge that is not a subscription is not a purchase yet.
+  const listed = raw.announced === true && !regular ? [] : raw.items ?? [];
+  const rawItems = listed.filter((item) => (item.name_original || item.name_ru) && num(item.amount) !== 0);
   const discount = Math.abs(num(raw.receipt_discount));
   const amounts = shareDiscount(rawItems.map((item) => round2(num(item.amount))), discount);
 
@@ -73,22 +96,28 @@ export function normalizeReceipt(raw, { id, today, categories }) {
   if (mismatch) notes.push(`Items add up to ${itemsSum.toFixed(2)}, the total is ${total.toFixed(2)}`);
   if (!num(raw.total)) notes.push("The total is not readable, the sum of the items is used");
 
-  const dateProblem = checkDate(raw.date, today);
+  const announced = raw.announced === true;
+  const dateProblem = announced ? null : checkDate(raw.date, today);
   if (dateProblem) notes.push(dateProblem);
+  const date = dateProblem || announced ? today : raw.date;
+  const store = (raw.store || (noReceipt ? "" : "Unknown store")).trim();
+  const service = (raw.service || raw.store || items[0]?.ru || "").trim();
+  const period = regular ? periodOf(raw, date) : "once";
 
   return {
     receipt: {
       id,
-      store: (raw.store || (noReceipt ? "" : "Unknown store")).trim(),
+      store: regular ? store || service : store,
       address: (raw.address ?? "").trim(),
       receiptNo: (raw.receipt_no ?? "").trim(),
-      date: dateProblem ? today : raw.date,
+      date,
       time: /^([01]\d|2[0-3]):[0-5]\d$/.test(raw.time ?? "") ? raw.time : "",
       currency: /^[A-Z]{3}$/.test(raw.currency ?? "") ? raw.currency : "RON",
       total,
       check: notes.join("; "),
       noReceipt,
       categoryUnclear: noReceipt && raw.category_unclear === true,
+      sub: period === "once" ? null : { service, period, next: isRealDate(raw.next_charge) ? raw.next_charge : "", announced },
       items,
     },
     mismatch,
@@ -102,7 +131,9 @@ export function expensesToRaw(input) {
   return expenses.map((e) => {
     if (!(num(e.amount) > 0)) throw new Error("The amount must be more than 0. Ask the person for it.");
     if (!e.what?.trim()) throw new Error("Say what was bought.");
+    if (e.announced && !isRegular(e.category)) throw new Error("A coming payment is saved only for a subscription or a donation. Save nothing.");
     return {
+      service: e.service, period: e.period, next_charge: e.next_charge, announced: e.announced,
       store: e.store, address: "", date: e.date, time: e.time, receipt_no: "", currency: e.currency, receipt_discount: 0, total: e.amount,
       no_receipt: true, category_unclear: e.category_unclear,
       items: [{
@@ -117,8 +148,9 @@ const CLOSE = 0.2;
 
 // Saved purchases without a receipt that may be the same purchase as this receipt, the closest first.
 // A typed amount is often approximate, so up to 20% apart is close when the shop or the category is the same.
+// Subscriptions are different services at similar prices, so for them the category says nothing.
 export function findSimilar(receipt, data) {
-  const categoriesOf = (items) => new Set(items.map((i) => i.category).filter((c) => c !== OTHER));
+  const categoriesOf = (items) => new Set(items.map((i) => i.category).filter((c) => c !== OTHER && !isRegular(c)));
   const own = categoriesOf(receipt.items);
   const name = receipt.store.toLowerCase();
   return data.receipts.flatMap((r) => {

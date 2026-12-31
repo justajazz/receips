@@ -4,12 +4,13 @@ import { openDb } from "./storage.js";
 import { createSheet, parseConnection } from "./sheet.js";
 import { AppError, isTemporary, toAppError, buildReading, buildComment, buildAnswer, readReceipts, comment, answer } from "./claude.js";
 import { DEFAULT_CATEGORIES } from "./prompt.js";
-import { processReceipts, needsChoice } from "./pipeline.js";
-import { normalizeReceipt, expensesToRaw, findSimilar } from "./receipt.js";
+import { processReceipts, needsChoice, needsPeriod, listSubscription } from "./pipeline.js";
+import { normalizeReceipt, expensesToRaw, findSimilar, isRegular } from "./receipt.js";
+import { updateSub, otherServices, paidExpense, subsReport, subsContext } from "./subs.js";
 import { prepareFiles, takeFile, pickFiles } from "./media.js";
 import { commentData, monthReport, monthOf, shiftMonth, queryPurchases } from "./stats.js";
 import { claudeCost, loadSpend, recordSpend, formatUsd } from "./spend.js";
-import { renderEntry, renderStats, renderMonth, errorText, monthName, esc } from "./render.js";
+import { renderEntry, renderStats, renderMonth, renderSubs, renderSubsLine, errorText, monthName, esc } from "./render.js";
 import { createDemoClient, createDemoSheet } from "./demo.js";
 import { icon } from "./icons.js";
 
@@ -61,21 +62,42 @@ async function refresh() {
   await state.db.putCache("data", state.data);
   drawMonth();
   if (!$("stats").hidden) drawStats();
+  if (!$("subs").hidden) drawSubs();
+}
+
+const knownSubs = () => (state.data?.subscriptions ?? []).map(({ service, period, amount, currency }) => ({ service, period, amount, currency }));
+
+// Writes a line of the list of subscriptions and keeps the copy on the phone in step.
+async function writeSub(sub) {
+  const reply = await state.sheet.saveSubscription(sub);
+  const rest = (state.data.subscriptions ?? []).filter((s) => s.id !== sub.id);
+  state.data.subscriptions = sub.status === "removed" ? rest : [...rest, reply.subscription];
+  await state.db.putCache("data", state.data);
+  drawMonth();
+  if (!$("subs").hidden) drawSubs();
+  return reply.subscription;
 }
 
 // ---------- queue ----------
 
 const deps = {
   prepare: prepareFiles,
-  read: async (parts, { recheck, note }) => readReceipts(await claude(), buildReading({ model: state.settings.model, parts, categories: categories(), today: today(), note, recheck }), { onUsage }),
+  read: async (parts, { recheck, note }) => readReceipts(await claude(), buildReading({ model: state.settings.model, parts, categories: categories(), today: today(), subscriptions: knownSubs(), note, recheck }), { onUsage }),
   similar: async (receipt) => {
     await refresh();
     return findSimilar(receipt, state.data);
   },
   save: async (receipt, options) => {
-    const reply = await state.sheet.save(receipt, options);
+    const others = otherServices(receipt, state.data?.receipts ?? []);
+    const reply = await state.sheet.save(receipt, others.length ? { ...options, ignore: [...(options.ignore ?? []), ...others] } : options);
     if (options.replaces && reply.status === "saved") await markReplaced(options.replaces);
     return reply;
+  },
+  subscribe: async (receipt) => {
+    if (!state.data) await refresh();
+    const change = updateSub(receipt, state.data.subscriptions ?? []);
+    if (change.sub) change.sub = await writeSub(change.sub);
+    return change;
   },
   comment: async (ids) => {
     await refresh();
@@ -115,6 +137,7 @@ async function processQuestion(entry) {
       today: today(), first_purchase: dates[0] ?? null, last_purchase: dates.at(-1) ?? null,
       categories: categories().map((c) => c.name), stores: [...new Set(state.data.items.map((i) => i.store))].filter(Boolean).slice(0, 60),
       recently_saved: recentlySaved(),
+      subscriptions: subsContext(state.data, today()),
     };
     entry.answer = await answer(await claude(), buildAnswer({ model: state.settings.model, question: entry.question, history, context, categories: categories() }), {
       onUsage,
@@ -142,7 +165,11 @@ async function runQueue() {
       const entry = state.entries.find((e) => OPEN.has(e.status));
       if (!entry) break;
       if (entry.kind === "question" && !entry.receipts) await processQuestion(entry);
-      else await processReceipts(entry, deps);
+      else {
+        await processReceipts(entry, deps);
+        // A comment loads the new totals by itself; without one they are loaded here.
+        if (entry.status === "done" && !entry.comment) await refresh().catch(() => {});
+      }
       if (entry.status === "waiting") break;
     }
   } finally {
@@ -233,7 +260,14 @@ function draw(entry) {
 
 function drawMonth() {
   $("month").hidden = !isReady(state.settings) || !state.data;
-  if (state.data) $("month").innerHTML = renderMonth(monthReport(state.data, monthOf(today())));
+  $("subs-line").hidden = $("month").hidden;
+  if (!state.data) return;
+  $("month").innerHTML = renderMonth(monthReport(state.data, monthOf(today())));
+  $("subs-line").innerHTML = renderSubsLine(subsReport(state.data, today()));
+}
+
+function drawSubs() {
+  $("subs-body").innerHTML = state.data ? renderSubs(subsReport(state.data, today()), state.settings.currency) : `<p class="empty">Loading…</p>`;
 }
 
 function drawStats() {
@@ -266,12 +300,20 @@ const grow = () => { const el = $("input"); el.style.height = "auto"; el.style.h
 
 // ---------- actions ----------
 
+// The deleted charge must not stay the last one in the list of subscriptions.
+async function undoSubscription(item) {
+  const now = item.listed && (state.data?.subscriptions ?? []).find((s) => s.id === item.subId);
+  if (!now || now.last !== item.data.date) return;
+  await writeSub(item.before ?? { ...now, status: "removed" });
+}
+
 async function removeReceipt(entry, id) {
   if (!confirm("Delete this receipt from the spreadsheet?")) return;
   try {
     await state.sheet.remove(id);
     entry.receipts.find((r) => r.result?.id === id).removed = true;
     await deps.store(entry);
+    await undoSubscription(entry.receipts.find((r) => r.result?.id === id));
     await refresh();
   } catch (err) {
     toast(errorText(toAppError(err).code));
@@ -284,6 +326,8 @@ async function chooseCategory(entry, id, category) {
     await state.sheet.setCategory(id, category);
     item.data.items.forEach((i) => Object.assign(i, { category, subcategory: "" }));
     item.data.categoryUnclear = false;
+    if (isRegular(category)) item.data.sub = { service: item.data.store || item.data.items[0].ru, period: "unclear", next: "", announced: false };
+    if (needsPeriod(item)) await listSubscription(item, deps);
     await deps.store(entry);
     await refresh();
   } catch (err) {
@@ -301,6 +345,59 @@ async function chooseSimilar(entry, index, choice) {
   runQueue();
 }
 
+// The answer to "how often is it charged?"
+async function choosePeriod(entry, index, period) {
+  const item = entry.receipts[index];
+  if (!item || !needsPeriod(item)) return;
+  if (period === "once") {
+    if (item.data.sub.announced) item.removed = true;
+    item.data.sub = null;
+  } else {
+    item.data.sub.period = period;
+    try {
+      await listSubscription(item, deps);
+    } catch (err) {
+      item.data.sub.period = "unclear";
+      toast(errorText(toAppError(err).code));
+    }
+  }
+  await deps.store(entry);
+}
+
+// "Paid" on the page: the charge goes through the same queue as a typed purchase, without a request to Claude.
+async function markPaid(sub) {
+  const key = `paid-${sub.id}-${sub.next}`;
+  const same = state.entries.find((e) => e.id === key);
+  if (same && !same.receipts.every((r) => r.removed)) return;
+  const id = same ? crypto.randomUUID() : key;
+  const [raw] = expensesToRaw(paidExpense(sub));
+  const { receipt } = normalizeReceipt(raw, { id: `${id}-1`, today: today(), categories: categories() });
+  await addEntry({ id, kind: "question", question: `${sub.service}: paid ${sub.next}`, quiet: true, status: "saving", receipts: [{ data: receipt, result: null, typed: true }] });
+}
+
+async function onSubs(event) {
+  const button = event.target.closest("[data-action]");
+  if (!button) return;
+  const { action, key } = button.dataset;
+  if (action === "currency") {
+    state.settings = saveSettings({ currency: key });
+    return drawSubs();
+  }
+  const sub = state.data?.subscriptions?.find((s) => s.id === key);
+  if (!sub) return;
+  if (action === "sub-remove" && !confirm(`Remove ${sub.service} from the list? Its expenses stay.`)) return;
+  button.parentElement.querySelectorAll("button").forEach((b) => { b.disabled = true; });
+  try {
+    if (action === "sub-paid") {
+      await markPaid(sub);
+      toast(`${sub.service}: saving the payment…`);
+    } else await writeSub({ ...sub, status: { "sub-cancel": "cancelled", "sub-restore": "active", "sub-remove": "removed" }[action] });
+  } catch (err) {
+    toast(errorText(toAppError(err).code));
+    drawSubs();
+  }
+}
+
 async function onFeed(event) {
   const button = event.target.closest("[data-action]");
   if (!button) return;
@@ -314,6 +411,9 @@ async function onFeed(event) {
     button.closest(".choices").querySelectorAll("button").forEach((b) => { b.disabled = true; });
     await chooseCategory(entry, button.dataset.receipt, button.dataset.key);
     draw(entry);
+  } else if (action === "period") {
+    button.parentElement.querySelectorAll("button").forEach((b) => { b.disabled = true; });
+    await choosePeriod(entry, Number(button.dataset.index), button.dataset.key);
   } else if (action === "similar") await chooseSimilar(entry, Number(button.dataset.index), button.dataset.key);
   else if (action === "retry") {
     Object.assign(entry, { status: "queued", error: null });
@@ -344,6 +444,10 @@ function open(id) {
     state.month = monthOf(today());
     drawStats();
     refresh().catch((err) => toast(errorText(toAppError(err).code)));
+  }
+  if (id === "subs") {
+    drawSubs();
+    if (isReady(state.settings)) refresh().catch((err) => toast(errorText(toAppError(err).code)));
   }
   $(id).hidden = false;
 }
@@ -388,6 +492,7 @@ function bind() {
   document.querySelectorAll("[data-close]").forEach((el) => el.addEventListener("click", () => { el.closest(".screen").hidden = true; }));
   $("feed").addEventListener("click", onFeed);
   $("stats-body").addEventListener("click", onStats);
+  $("subs-body").addEventListener("click", onSubs);
   $("photo").addEventListener("click", () => $("files").click());
   $("files").addEventListener("change", (e) => { const list = [...e.target.files]; e.target.value = ""; addFiles(list); });
   $("send").addEventListener("click", send);
@@ -437,6 +542,8 @@ async function start() {
       if (code !== "network") toast(errorText(code));
     });
     runQueue();
+    // The link in the reminder e-mail.
+    if (location.hash === "#subscriptions") open("subs");
   }
 }
 

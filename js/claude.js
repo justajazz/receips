@@ -52,13 +52,14 @@ function partBlocks(parts) {
   ]);
 }
 
-export function buildReading({ model, parts, categories, today, note = "", recheck = false }) {
+export function buildReading({ model, parts, categories, today, subscriptions = [], note = "", recheck = false }) {
   const params = baseParams(model, "medium", 16000);
   params.system = readingPrompt(categories);
   params.output_config.format = { type: "json_schema", schema: receiptSchema(categories) };
   const text = [
     "Read the receipts in these files.",
     today ? `Today is ${today}.` : "",
+    subscriptions.length ? `Known subscriptions: ${JSON.stringify(subscriptions)}` : "",
     recheck ? RECHECK_NOTE : "",
     note ? `The person added this note about the purchase: ${note}` : "",
   ].filter(Boolean).join("\n");

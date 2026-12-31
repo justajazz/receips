@@ -23,6 +23,7 @@
       <button class="hbtn glass" data-open="settings" data-icon="settings" aria-label="Settings"></button>
     </header>
     <button class="month glass" id="month" data-open="stats" hidden></button>
+    <button class="subs-line glass" id="subs-line" data-open="subs" hidden></button>
     <main class="feed" id="feed" aria-live="polite"></main>
     <footer class="composer" id="composer" hidden>
       <div class="pending" id="pending" hidden></div>
@@ -38,6 +39,11 @@
   <section class="screen" id="stats" hidden>
     <header class="header"><button class="hbtn glass" data-close data-icon="back" aria-label="Back"></button><h1>Statistics</h1></header>
     <div class="screen-body" id="stats-body"></div>
+  </section>
+
+  <section class="screen" id="subs" hidden>
+    <header class="header"><button class="hbtn glass" data-close data-icon="back" aria-label="Back"></button><h1>Subscriptions</h1></header>
+    <div class="screen-body" id="subs-body"></div>
   </section>
 
   <section class="screen" id="settings" hidden>

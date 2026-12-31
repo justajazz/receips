@@ -1,5 +1,5 @@
 // Totals and comparisons over the saved purchases. Works on plain arrays, no browser and no network.
-import { round2, isNoReceipt } from "./receipt.js";
+import { round2, isNoReceipt, isRegular } from "./receipt.js";
 
 const LIST_LIMIT = 60;
 
@@ -89,9 +89,10 @@ export function priceChanges(items, { month = "", receiptIds = null } = {}) {
 }
 
 // Without a receipt there is only a sum, not a price: a longer taxi ride is not a more expensive one.
+// Subscriptions in other currencies move with the exchange rate; their page shows real changes.
 function pricedItems(data) {
   const skip = new Set(data.receipts.filter((r) => isNoReceipt(r.check)).map((r) => r.id));
-  return data.items.filter((i) => !skip.has(i.receiptId));
+  return data.items.filter((i) => !skip.has(i.receiptId) && !isRegular(i.category));
 }
 
 // What Claude sees when it comments on a new receipt.
@@ -132,7 +133,7 @@ export function monthReport(data, month) {
     receipts: receipts.length,
     average: receipts.length ? { ron: round2(sum.ron / receipts.length), eur: round2(sum.eur / receipts.length) } : { ron: 0, eur: 0 },
     categories: groupBy(items, KEYS.category),
-    subcategories: groupBy(items, KEYS.subcategory),
+    subcategories: groupBy(items.filter((i) => !isRegular(i.category)), KEYS.subcategory),
     stores: groupBy(items, KEYS.store),
     products: groupBy(items, KEYS.product).slice(0, 10),
     prices: priceChanges(pricedItems(data), { month }).slice(0, 10),

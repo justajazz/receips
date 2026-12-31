@@ -62,6 +62,17 @@ h1 { flex: 1; margin: 0; font-size: 21px; font-weight: 700; letter-spacing: -.02
 .card.removed { opacity: .5; }
 .card-top { display: flex; align-items: center; gap: 10px; }
 .card-bottom { display: flex; justify-content: space-between; align-items: center; gap: 10px; }
+.subs-line { display: flex; align-items: center; gap: 9px; margin: 4px 14px; padding: 8px 12px; min-height: 42px; text-align: left; font-size: 13.5px; font-weight: 500; }
+.subs-line .ic { width: 18px; height: 18px; color: var(--ink-3); }
+.subs-line > .muted { min-width: 0; max-width: 42%; text-align: right; overflow-wrap: anywhere; }
+.sub { padding: 9px 0; display: flex; flex-direction: column; gap: 8px; }
+.sub-top { display: flex; justify-content: space-between; gap: 10px; align-items: flex-start; overflow-wrap: anywhere; }
+.sub-top .num { font-weight: 600; }
+.panel > .sub + .sub, .sub-more + .sub-more { border-top: 1px solid var(--line); }
+.sub-more summary { color: inherit; font-size: 14px; font-weight: 500; padding: 0; list-style: none; }
+.sub-more summary::-webkit-details-marker { display: none; }
+.sub-more .choices { padding-bottom: 10px; }
+.month-row .left { text-align: left; min-width: 0; }
 .chips, .choices { display: flex; flex-wrap: wrap; gap: 7px; }
 .choices .btn { min-height: 40px; }
 .choices .btn:disabled { opacity: .5; }

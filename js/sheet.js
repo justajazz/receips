@@ -40,5 +40,7 @@ export function createSheet({ url, code, fetch: send = globalThis.fetch.bind(glo
     save: (receipt, options = {}) => call("save", { receipt, ...options }),
     setCategory: (id, category) => call("category", { id, category }),
     remove: (id) => call("delete", { id }),
+    // Writes one line of the Subscriptions sheet; status "removed" deletes it.
+    saveSubscription: (subscription) => call("subscription", { subscription }),
   };
 }

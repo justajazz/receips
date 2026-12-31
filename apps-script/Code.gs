@@ -6,9 +6,12 @@
  * @OnlyCurrentDoc
  */
 
-const SCRIPT_VERSION = 2;
+const SCRIPT_VERSION = 3;
 const ITEM_COLUMNS = 15;
 const RECEIPT_COLUMNS = 14;
+const SUBSCRIPTION_HEAD = ["ID", "Service", "Group", "Amount", "Currency", "Period", "Next charge", "Status", "Last charge",
+  "Previous amount", "RON", "EUR", "Reminded", "Updated"];
+const APP_URL = "https://justajazz.github.io/receips/#subscriptions";
 
 // ---------- run by hand in the spreadsheet ----------
 
@@ -65,6 +68,7 @@ function doPost(e) {
       case "save": return json_(withLock_(() => saveReceipt_(request.receipt, request)));
       case "category": return json_(withLock_(() => setCategory_(request.id, request.category)));
       case "delete": return json_(withLock_(() => deleteReceipt_(request.id)));
+      case "subscription": return json_(withLock_(() => saveSubscription_(request.subscription)));
       default: return json_({ ok: false, error: "bad_action" });
     }
   } catch (err) {
@@ -148,7 +152,8 @@ function readAll_() {
     subcategory: String(r[5]), qty: num_(r[6]), unit: String(r[7]), amount: num_(r[10]), currency: String(r[11]),
     ron: num_(r[12]), eur: num_(r[13]), receiptId: String(r[14]),
   }));
-  return { ok: true, version: SCRIPT_VERSION, categories: categories, receipts: readReceipts_(), items: items };
+  return { ok: true, version: SCRIPT_VERSION, categories: categories, receipts: readReceipts_(), items: items,
+    subscriptions: readSubscriptions_() };
 }
 
 function findDuplicate_(receipt, saved) {
@@ -254,6 +259,93 @@ function deleteRows_(sheet, column, id) {
     count += 1;
   }
   return count;
+}
+
+// ---------- subscriptions ----------
+
+// The sheet is created with the first subscription.
+function subscriptionSheet_(create) {
+  const book = SpreadsheetApp.getActiveSpreadsheet();
+  const found = book.getSheetByName("Subscriptions");
+  if (found || !create) return found;
+  const sheet = book.insertSheet("Subscriptions", book.getSheets().length);
+  sheet.getRange(1, 1, 1, SUBSCRIPTION_HEAD.length).setValues([SUBSCRIPTION_HEAD]).setFontWeight("bold");
+  sheet.setFrozenRows(1);
+  return sheet;
+}
+
+function readSubscriptions_() {
+  const sheet = subscriptionSheet_(false);
+  if (!sheet) return [];
+  return rows_(sheet, SUBSCRIPTION_HEAD.length).filter((r) => r[0] !== "").map((r) => ({
+    id: String(r[0]), service: String(r[1]), group: String(r[2]), amount: num_(r[3]), currency: String(r[4]), period: String(r[5]),
+    next: dateText_(r[6]), status: String(r[7]), last: dateText_(r[8]), previous: num_(r[9]), ron: num_(r[10]), eur: num_(r[11]),
+  }));
+}
+
+function day_(text) {
+  return /^\d{4}-\d{2}-\d{2}$/.test(text || "") ? Utilities.parseDate(text, timeZone_(), "yyyy-MM-dd") : "";
+}
+
+function today_() {
+  return Utilities.formatDate(new Date(), timeZone_(), "yyyy-MM-dd");
+}
+
+// Writes the whole line, so the same request sent twice changes nothing. Status "removed" deletes the line.
+function saveSubscription_(sub) {
+  if (!sub || !sub.id) return { ok: false, error: "bad_subscription" };
+  const sheet = subscriptionSheet_(sub.status !== "removed");
+  if (sub.status === "removed") {
+    if (sheet) deleteRows_(sheet, 1, sub.id);
+    return { ok: true, subscription: null };
+  }
+  if (!sub.service || !(num_(sub.amount) > 0) || !/^[A-Z]{3}$/.test(sub.currency) ||
+    ["monthly", "quarterly", "yearly"].indexOf(sub.period) < 0 || ["active", "cancelled"].indexOf(sub.status) < 0) {
+    return { ok: false, error: "bad_subscription" };
+  }
+  const rates = ratesFor_(today_(), sub.currency, readReceipts_());
+  const amount = num_(sub.amount);
+  const ron = sub.currency === "RON" ? amount : round2_(amount * rates.ron / rates.own);
+  const eur = round2_(amount / rates.own);
+  const old = rows_(sheet, SUBSCRIPTION_HEAD.length);
+  const index = old.findIndex((r) => String(r[0]) === String(sub.id));
+  const line = [
+    sub.id, text_(sub.service), text_(sub.group), amount, sub.currency, sub.period, day_(sub.next), sub.status, day_(sub.last),
+    num_(sub.previous) || "", ron, eur, index < 0 ? "" : text_(old[index][12]), new Date(),
+  ];
+  if (index < 0) append_(sheet, [line]);
+  else sheet.getRange(index + 2, 1, 1, line.length).setValues([line]);
+  return { ok: true, subscription: {
+    id: sub.id, service: sub.service, group: sub.group, amount: amount, currency: sub.currency, period: sub.period,
+    next: sub.next || "", status: sub.status, last: sub.last || "", previous: num_(sub.previous), ron: ron, eur: eur,
+  } };
+}
+
+// Run once a day by a time trigger (Triggers in the script editor). One e-mail for everything that is new:
+// 3 days before a charge, 14 days before a yearly one, and once when the date has passed without a saved charge.
+function sendReminders() {
+  const today = today_();
+  const news = readSubscriptions_().map((s, i) => ({ s: s, i: i, days: s.next ? Math.round((Date.parse(s.next) - Date.parse(today)) / 86400000) : null }))
+    .filter((x) => x.s.status === "active" && x.days !== null && x.days <= (x.s.period === "yearly" ? 14 : 3));
+  const sheet = subscriptionSheet_(false);
+  const marks = sheet ? rows_(sheet, SUBSCRIPTION_HEAD.length).filter((r) => r[0] !== "").map((r) => String(r[12])) : [];
+  const markOf = (x) => x.s.next + (x.days < 0 ? " late" : "");
+  const fresh = news.filter((x) => marks[x.i] !== markOf(x));
+  if (!fresh.length) return 0;
+  const price = (s) => s.amount.toFixed(2) + " " + s.currency + (s.currency === "RON" ? "" : " (" + s.ron.toFixed(2) + " RON)");
+  const date = (text) => text.split("-").reverse().join(".");
+  const soon = fresh.filter((x) => x.days >= 0).map((x) => "– " + x.s.service + ": " + price(x.s) + ", " + date(x.s.next));
+  const late = fresh.filter((x) => x.days < 0).map((x) => "– " + x.s.service + ": " + price(x.s) + ", " + date(x.s.next));
+  const body = [
+    soon.length ? "Скоро спишут:\n" + soon.join("\n") : "",
+    late.length ? "Дата прошла, а списание не записано. Отметьте в приложении, оплачено или отменено:\n" + late.join("\n") : "",
+    APP_URL,
+  ].filter(String).join("\n\n");
+  const subject = "Подписки: " + fresh.map((x) => x.s.service).join(", ");
+  MailApp.sendEmail(SpreadsheetApp.getActiveSpreadsheet().getOwner().getEmail(), subject.slice(0, 200), body);
+  const ids = rows_(sheet, 1).map((r) => String(r[0]));
+  fresh.forEach((x) => { sheet.getRange(ids.indexOf(x.s.id) + 2, 13, 1, 1).setValues([[text_(markOf(x))]]); });
+  return fresh.length;
 }
 
 // ---------- exchange rates (European Central Bank) ----------

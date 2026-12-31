@@ -11,19 +11,22 @@ function load({ ecb = () => ({ code: 200, text: CSV }) } = {}) {
   const make = () => {
     const rows = [["head"]];
     return {
-      rows, getLastRow: () => rows.length, getMaxRows: () => 1000, insertRowsAfter() {}, deleteRow: (n) => rows.splice(n - 1, 1),
+      rows, getLastRow: () => rows.length, getMaxRows: () => 1000, insertRowsAfter() {}, setFrozenRows() {}, deleteRow: (n) => rows.splice(n - 1, 1),
       getRange: (r, c, n, w) => ({
         getValues: () => Array.from({ length: n }, (_, i) => Array.from({ length: w }, (_, j) => rows[r - 1 + i]?.[c - 1 + j] ?? "")),
-        setValues: (v) => v.forEach((line, i) => { const row = (rows[r - 1 + i] ??= []); line.forEach((x, j) => { row[c - 1 + j] = typeof x === "string" && x.startsWith("'") ? x.slice(1) : x; }); }),
+        setValues(v) { v.forEach((line, i) => { const row = (rows[r - 1 + i] ??= []); line.forEach((x, j) => { row[c - 1 + j] = typeof x === "string" && x.startsWith("'") ? x.slice(1) : x; }); }); return this; },
+        setFontWeight() { return this; },
       }),
     };
   };
   const sheets = { Items: make(), Receipts: make(), Categories: make() };
   sheets.Categories.rows.push(["Еда", "Мясо и рыба, Прочее", ""], ["Другое", "", ""]);
   const urls = [];
+  const mails = [];
   const context = vm.createContext({
     console: { log() {}, warn() {} }, Date,
-    SpreadsheetApp: { getActiveSpreadsheet: () => ({ getSheetByName: (n) => sheets[n], getSpreadsheetTimeZone: () => "Europe/Bucharest" }), flush() {} },
+    MailApp: { sendEmail: (...a) => mails.push(a) },
+    SpreadsheetApp: { getActiveSpreadsheet: () => ({ getSheetByName: (n) => sheets[n] ?? null, getSheets: () => Object.values(sheets), insertSheet: (n) => (sheets[n] = make()), getOwner: () => ({ getEmail: () => "owner@example.com" }), getSpreadsheetTimeZone: () => "Europe/Bucharest" }), flush() {} },
     PropertiesService: { getScriptProperties: () => ({ getProperty: () => CODE }) },
     ContentService: { MimeType: { JSON: "j" }, createTextOutput: (t) => ({ setMimeType: () => t }) },
     LockService: { getScriptLock: () => ({ waitLock() {}, releaseLock() {} }) },
@@ -33,7 +36,7 @@ function load({ ecb = () => ({ code: 200, text: CSV }) } = {}) {
   });
   vm.runInContext(readFileSync("apps-script/Code.gs", "utf8"), context);
   const post = (body) => JSON.parse(context.doPost({ postData: { contents: JSON.stringify({ code: CODE, ...body }) } }));
-  return { post, sheets, urls };
+  return { post, sheets, urls, mails, remind: (day) => { context.today_ = () => day; return context.sendReminders(); } };
 }
 const receipt = (over = {}) => ({ id: "a-1", store: "Lidl", date: "2026-12-27", time: "10:00", currency: "RON", total: 10, check: "", items: [{ ro: "=1+1", ru: "Хлеб", category: "Еда", subcategory: "", qty: 1, unit: "pcs", unitPrice: 3.33, discount: 0, amount: 3.33 }, { ro: "B", ru: "Б", category: "Еда", subcategory: "", qty: 1, unit: "pcs", unitPrice: 6.67, discount: 0, amount: 6.67 }], ...over });
 
@@ -120,4 +123,32 @@ test("the category of a purchase is changed", () => {
   assert.equal(sheets.Items.rows[3][3], "Хлеб", "the other columns stay");
   assert.equal(post({ action: "category", id: "b-1", category: "X" }).error, "bad_category");
   assert.equal(post({ action: "category", id: "zz", category: "Еда" }).error, "not_found");
+});
+const subscription = (over = {}) => ({ id: "s1", service: "=Adobe", group: "Сервисы и программы", amount: 60, currency: "EUR", period: "monthly", next: "2027-01-12", status: "active", last: "2026-12-12", previous: 50, ...over });
+test("a subscription is added, updated and removed", () => {
+  const { post, sheets } = load();
+  assert.deepEqual(post({ action: "data" }).subscriptions, []);
+  const r = post({ action: "subscription", subscription: subscription() }).subscription;
+  assert.deepEqual([r.ron, r.eur, r.next, r.service], [300, 60, "2027-01-12", "=Adobe"]);
+  post({ action: "subscription", subscription: subscription({ status: "cancelled" }) });
+  const saved = post({ action: "data" }).subscriptions;
+  assert.deepEqual([saved.length, saved[0].status, saved[0].next, saved[0].last, saved[0].previous], [1, "cancelled", "2027-01-12", "2026-12-12", 50]);
+  for (const bad of [{ amount: 0 }, { period: "x" }, { status: "x" }, { service: "" }, { id: "" }]) assert.equal(post({ action: "subscription", subscription: subscription(bad) }).error, "bad_subscription");
+  post({ action: "subscription", subscription: subscription({ status: "removed" }) });
+  assert.equal(sheets.Subscriptions.rows.length, 1);
+});
+test("reminders: 3 and 14 days before, once each, and once when the date has passed", () => {
+  const { post, mails, remind } = load();
+  assert.equal(remind("2027-01-01"), 0, "no sheet yet");
+  post({ action: "subscription", subscription: subscription({ service: "Adobe" }) });
+  post({ action: "subscription", subscription: subscription({ id: "s2", service: "Domain", period: "yearly", next: "2027-01-20" }) });
+  post({ action: "subscription", subscription: subscription({ id: "s3", service: "Old", status: "cancelled" }) });
+  assert.deepEqual([remind("2027-01-05"), remind("2027-01-06"), remind("2027-01-07"), remind("2027-01-09"), remind("2027-01-12"), remind("2027-01-13"), remind("2027-01-14")], [0, 1, 0, 1, 0, 1, 0]);
+  assert.deepEqual(mails.map((m) => m[1]), ["Подписки: Domain", "Подписки: Adobe", "Подписки: Adobe"]);
+  assert.equal(mails[0][0], "owner@example.com");
+  assert.ok(mails[2][2].includes("не записано") && mails[1][2].includes("60.00 EUR (300.00 RON), 12.01.2027"));
+  post({ action: "subscription", subscription: subscription({ service: "Adobe", next: "2027-02-12" }) });
+  assert.equal(remind("2027-02-09"), 2, "the next month is a new reminder, and the domain is late");
+  assert.ok(mails[3][2].includes("Скоро спишут:\n– Adobe") && mails[3][2].includes("Domain"));
+  assert.equal(remind("2027-02-10"), 0);
 });

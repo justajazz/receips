@@ -4,10 +4,27 @@ import { normalizeReceipt, betterReading } from "./receipt.js";
 import { toAppError, isTemporary } from "./claude.js";
 
 // deps: prepare(files, {detail}), read(parts, {recheck, note}), similar(receipt), save(receipt, options), comment(ids),
-//       store(entry), today(), categories()
+//       subscribe(data), store(entry), today(), categories()
 // entry.receipts: { data, result, typed, similar, choice }. A receipt that looks like a purchase already added without
 // a receipt gets "similar" and is not saved until the person makes a choice: "replace" or "both".
+// data.sub is there for a subscription. Its charge updates the list of subscriptions; an announced charge goes only to the
+// list. "listed" says that is done; "before" is the line as it was, to undo it. entry.quiet: no comment from Claude.
 export const needsChoice = (item) => !item.result && Boolean(item.similar?.length) && !item.choice;
+
+export const needsPeriod = (item) => Boolean(item.result && item.data.sub && !item.listed && !item.removed) && item.result.status !== "duplicate";
+
+// The list of subscriptions after a saved charge. Without a known period it waits for the person's answer.
+export async function listSubscription(item, deps) {
+  const answer = await deps.subscribe(item.data);
+  if (answer.unclear) return;
+  item.data.sub.period = answer.period;
+  item.before = answer.before;
+  item.listed = true;
+  if (answer.sub) {
+    item.subId = answer.sub.id;
+    if (item.data.sub.announced) Object.assign(item.result, { ron: answer.sub.ron, eur: answer.sub.eur });
+  }
+}
 
 function saveOptions({ typed, similar, choice }) {
   if (typed) return { force: true };
@@ -35,16 +52,22 @@ export async function processReceipts(entry, deps) {
     }
     await update({ status: "saving", error: null });
     for (const item of entry.receipts) {
-      if (item.result) continue;
-      if (!item.typed && !item.choice) item.similar = await deps.similar(item.data);
-      if (needsChoice(item)) {
+      if (!item.result && item.data.sub?.announced) item.result = { status: "listed", id: item.data.id };
+      if (!item.result) {
+        if (!item.typed && !item.choice) item.similar = await deps.similar(item.data);
+        if (needsChoice(item)) {
+          await deps.store(entry);
+          continue;
+        }
+        const answer = await deps.save(item.data, saveOptions(item));
+        item.result = { status: answer.status, ...answer.receipt };
+        saved = true;
         await deps.store(entry);
-        continue;
       }
-      const answer = await deps.save(item.data, saveOptions(item));
-      item.result = { status: answer.status, ...answer.receipt };
-      saved = true;
-      await deps.store(entry);
+      if (needsPeriod(item)) {
+        await listSubscription(item, deps);
+        await deps.store(entry);
+      }
     }
     await update({ status: "done", files: [] });
   } catch (err) {
@@ -54,7 +77,7 @@ export async function processReceipts(entry, deps) {
   }
 
   const newIds = entry.receipts.filter((r) => r.result?.status === "saved" && !r.removed).map((r) => r.result.id);
-  if (newIds.length && (saved || !entry.comment)) {
+  if (!entry.quiet && newIds.length && (saved || !entry.comment)) {
     try {
       await update({ comment: await deps.comment(newIds) });
     } catch {

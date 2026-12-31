@@ -2,6 +2,7 @@
 import { round2 } from "./receipt.js";
 import { shiftMonth, monthOf } from "./stats.js";
 import { DEFAULT_CATEGORIES } from "./prompt.js";
+import { shiftDate } from "./subs.js";
 
 const RATE = 5.35;
 const pause = (ms) => new Promise((r) => setTimeout(r, ms));
@@ -17,7 +18,14 @@ const LINES = [
 const cents = (n) => Math.round(n * 100) / 100;
 
 export function createDemoSheet(today) {
-  const data = { ok: true, categories: DEFAULT_CATEGORIES, receipts: [], items: [] };
+  const data = { ok: true, categories: DEFAULT_CATEGORIES, receipts: [], items: [], subscriptions: [] };
+  const setSub = (sub) => {
+    data.subscriptions = data.subscriptions.filter((s) => s.id !== sub.id);
+    if (sub.status === "removed") return null;
+    const row = { ...sub, ron: lei(sub, sub.amount), eur: cents(lei(sub, sub.amount) / RATE) };
+    data.subscriptions.push(row);
+    return row;
+  };
   const lei = (receipt, n) => (receipt.currency === "EUR" ? round2(n * RATE) : n);
   const add = (receipt) => {
     const row = { id: receipt.id, date: receipt.date, time: receipt.time, store: receipt.store, items: receipt.items.length,
@@ -36,7 +44,15 @@ export function createDemoSheet(today) {
     data.receipts = data.receipts.filter((r) => r.id !== id);
     data.items = data.items.filter((r) => r.receiptId !== id);
   };
+  [["Google One", "Сервисы и программы", 9.99, "EUR", "monthly", 2, 7.99], ["Adobe Creative Cloud", "Сервисы и программы", 60, "EUR", "monthly", -2, 0],
+    ["DigitalOcean", "Хостинг и домены", 6, "EUR", "monthly", 12, 0], ["example.com", "Хостинг и домены", 72, "RON", "yearly", 40, 0],
+    ["Patreon", "Донаты", 5, "EUR", "monthly", 20, 0]].forEach(([service, group, amount, currency, period, days, previous], i) =>
+    setSub({ id: `demo-sub-${i}`, service, group, amount, currency, period, next: shiftDate(today, days), status: "active", last: "", previous }));
   return {
+    saveSubscription: async (sub) => {
+      await pause(200);
+      return { ok: true, subscription: setSub(sub) };
+    },
     load: async () => structuredClone(data),
     save: async (receipt, { force = false, ignore = [], replaces = "" } = {}) => {
       await pause(300);
@@ -62,6 +78,12 @@ function demoExpense(message, today) {
   const [, what, amount, rest] = text.match(/^([^\d?]+?)\s+(\d+(?:[.,]\d+)?)([^\d?]*)$/) ?? [];
   if (!what) return null;
   const transport = /такси|автобус|поезд/i.test(what);
+  const period = /в месяц/.test(rest) ? "monthly" : /в год/.test(rest) ? "yearly" : "unclear";
+  if (/подписка/i.test(what) || period !== "unclear") {
+    const service = what.replace(/подписка\s*/i, "");
+    return { expenses: [{ what: service, amount: Number(amount.replace(",", ".")), currency: /€|евро|eur/i.test(rest) ? "EUR" : "RON", date: today, time: "", store: service,
+      category: "Подписки", subcategory: "Сервисы и программы", category_unclear: false, service, period, next_charge: "", announced: false }] };
+  }
   return { expenses: [{ what, amount: Number(amount.replace(",", ".")), currency: /€|евро|eur/i.test(rest) ? "EUR" : "RON", date: today, time: "", store: "",
     category: transport ? "Транспорт" : "Другое", subcategory: "", category_unclear: !transport }] };
 }

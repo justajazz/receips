@@ -1,6 +1,6 @@
 // HTML for the feed and the statistics. Everything that comes from receipts or Claude is escaped.
 import { icon } from "./icons.js";
-import { needsChoice } from "./pipeline.js";
+import { needsChoice, needsPeriod } from "./pipeline.js";
 import { NO_RECEIPT } from "./receipt.js";
 
 export const esc = (v) => String(v ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[c]);
@@ -23,6 +23,7 @@ const ERRORS = {
   refusal: "Claude declined to read this.",
   cut_off: "The receipt is too long for one reading. Send it in parts.",
   bad_json: "Claude's answer could not be read. Try again.",
+  bad_subscription: "The spreadsheet did not accept this subscription.",
   too_many_steps: "The question needs too many steps. Make it narrower.",
   no_sheet: "The spreadsheet is not connected. Open Settings.",
   bad_code: "The spreadsheet did not accept the access code. Check it in Settings.",
@@ -44,7 +45,7 @@ const LOOKS = {
   "Еда": ["#3F9B3A", "food"], "Напитки": ["#0284C7", "drinks"], "Алкоголь": ["#A21CAF", "alcohol"],
   "Товары для дома": ["#B7791F", "home"], "Бытовая химия": ["#0EA5A0", "cleaning"], "Гигиена и косметика": ["#7C6CF2", "hygiene"],
   "Аптека": ["#B91C3C", "pharmacy"], "Одежда": ["#1D4ED8", "clothes"], "Залог за тару (SGR)": ["#9A4A1F", "deposit"],
-  "Табак": ["#EA580C", "tobacco"], "Транспорт": ["#4338CA", "transport"],
+  "Табак": ["#EA580C", "tobacco"], "Транспорт": ["#4338CA", "transport"], "Подписки": ["#0E7490", "repeat"], "Донаты": ["#DB2777", "heart"],
 };
 const lookOf = (category) => LOOKS[category] ?? ["#5B6B86", "other"];
 const tile = (name, color) => `<span class="tile" style="--c:${color}">${icon(name)}</span>`;
@@ -77,6 +78,8 @@ function files(entry) {
   return `<div class="thumbs">${entry.thumbs.map((t) => (t ? `<img src="${esc(t)}" alt="">` : `<span class="file">${icon("file")}</span>`)).join("")}</div>`;
 }
 
+const cash = (n, currency) => (currency === "RON" ? ron(n) : currency === "EUR" ? eur(n) : `${amount(n)} ${esc(currency)}`);
+const PERIOD_NAMES = { monthly: "Monthly", quarterly: "Every 3 months", yearly: "Yearly" };
 const title = (data) => data.store || data.items[0].ru;
 const choice = (action, key, label, extra) => `<button class="btn" data-action="${action}" data-key="${esc(key)}" ${extra}>${label}</button>`;
 
@@ -86,7 +89,7 @@ function similarCard({ data, similar }, index) {
   const extra = `data-index="${index}"`;
   return `<div class="card glass">
     <div class="card-top">${tile("receipt", "#2F6FEB")}<div class="grow"><div class="name">${esc(title(data))}</div><div class="muted">${esc(data.date)} ${esc(data.time)}</div></div>
-      <div class="sum"><div class="total">${amount(data.total)} ${data.currency === "RON" ? "lei" : esc(data.currency)}</div></div></div>
+      <div class="sum"><div class="total">${cash(data.total, data.currency)}</div></div></div>
     <div class="check">Not saved yet. You already added a similar purchase without a receipt: <b>${esc(s.name)}</b>, ${esc(s.date)}, ${ron(s.ron)} (${eur(s.eur)}).</div>
     <div class="choices">${choice("similar", "replace", "Replace", extra)}${choice("similar", "both", "Keep both", extra)}</div>
   </div>`;
@@ -96,23 +99,27 @@ function receiptCard(item, index, categories) {
   const { data, result } = item;
   if (needsChoice(item)) return similarCard(item, index);
   if (!result) return "";
-  const factor = data.total ? { ron: result.ron / data.total, eur: result.eur / data.total } : { ron: 0, eur: 0 };
+  const announced = result.status === "listed";
+  const known = result.ron !== undefined;
+  const factor = data.total && known ? { ron: result.ron / data.total, eur: result.eur / data.total } : { ron: 0, eur: 0 };
   const groups = new Map();
   for (const i of data.items) groups.set(i.category, (groups.get(i.category) ?? 0) + i.amount);
   const rows = [...groups].map(([key, sum]) => ({ key, ron: sum * factor.ron, eur: sum * factor.eur })).sort((a, b) => b.ron - a.ron);
   const duplicate = result.status === "duplicate";
-  const state = item.replaced ? "Replaced by the receipt" : item.removed ? "Deleted from the spreadsheet" : duplicate ? "Already in the spreadsheet, not saved again" : "Saved";
+  const state = item.replaced ? "Replaced by the receipt" : item.removed ? (announced ? "Not added" : "Deleted from the spreadsheet") : duplicate ? "Already in the spreadsheet, not saved again"
+    : announced ? (item.listed ? "In the list, not charged yet" : "Not in the list yet") : "Saved";
   const check = data.noReceipt ? data.check.slice(NO_RECEIPT.length).replace(/^; /, "") : data.check;
   const ask = data.categoryUnclear && !duplicate && !item.removed;
   return `<div class="card glass${item.removed ? " removed" : ""}">
     <div class="card-top">${tile("receipt", "#2F6FEB")}<div class="grow"><div class="name">${esc(title(data))}</div><div class="muted">${esc(data.date)} ${esc(data.time)}</div></div>
-      <div class="sum"><div class="total">${ron(result.ron)}</div><div class="muted">${eur(result.eur)}</div></div></div>
-    ${bars(rows, "ron", { tiles: true })}
+      <div class="sum"><div class="total">${known ? ron(result.ron) : cash(data.total, data.currency)}</div><div class="muted">${known ? eur(result.eur) : ""}</div></div></div>
+    ${known ? bars(rows, "ron", { tiles: true }) : ""}
     <details><summary>${data.items.length} items</summary><table>${data.items.map((i) =>
       `<tr><td>${esc(i.ru)}<div class="muted">${esc(i.ro)}</div></td><td class="num">${amount(i.amount)} ${esc(data.currency)}</td></tr>`).join("")}</table></details>
     ${check ? `<div class="check">Check: ${esc(check)}</div>` : ""}
     ${ask ? `<div class="ask">Which category is it?</div><div class="choices">${categories.map((c) => choice("category", c, esc(c), `data-receipt="${esc(result.id)}"`)).join("")}</div>` : ""}
-    <div class="card-bottom"><span class="chips"><span class="chip ${duplicate || item.removed ? "chip-quiet" : "chip-ok"}">${state}</span>${data.noReceipt ? `<span class="chip chip-quiet">No receipt</span>` : ""}</span>${duplicate || item.removed ? "" : `<button class="btn" data-action="remove" data-receipt="${esc(result.id)}">${icon("trash")}Delete</button>`}</div>
+    ${needsPeriod(item) && data.sub.period === "unclear" && !ask ? `<div class="ask">How often is it charged?</div><div class="choices">${[["monthly", "Monthly"], ["quarterly", "Every 3 months"], ["yearly", "Yearly"], ["once", "One-time"]].map(([key, label]) => choice("period", key, label, `data-index="${index}"`)).join("")}</div>` : ""}
+    <div class="card-bottom"><span class="chips"><span class="chip ${duplicate || item.removed ? "chip-quiet" : "chip-ok"}">${state}</span>${data.noReceipt ? `<span class="chip chip-quiet">No receipt</span>` : ""}${item.listed && !item.removed ? `<span class="chip chip-quiet">${PERIOD_NAMES[data.sub.period]}</span>` : ""}</span>${duplicate || announced || item.removed ? "" : `<button class="btn" data-action="remove" data-receipt="${esc(result.id)}">${icon("trash")}Delete</button>`}</div>
   </div>`;
 }
 
@@ -150,6 +157,49 @@ export function renderMonth(report) {
   return `${tile("wallet", "#2F6FEB")}<span class="grow"><span class="lbl">${monthName(report.month)}</span>` +
     `<span class="val">${ron(report.total.ron)} <small>${eur(report.total.eur)}</small></span></span>` +
     `<span class="muted">${report.receipts} ${report.receipts === 1 ? "receipt" : "receipts"}</span>${icon("right")}`;
+}
+
+const dayName = (date) => `${Number(date.slice(8))} ${MONTHS[Number(date.slice(5, 7)) - 1].slice(0, 3)}${date.slice(0, 4) === String(new Date().getFullYear()) ? "" : ` ${date.slice(0, 4)}`}`;
+const inDays = (n) => (n === 0 ? "today" : n === 1 ? "tomorrow" : n > 0 ? `in ${n} days` : n === -1 ? "yesterday" : `${-n} days ago`);
+
+// The line under the month: what subscriptions cost and what comes next. It opens their page.
+export function renderSubsLine(report) {
+  const [next] = report.soon;
+  const right = report.overdue.length ? `<span class="chip chip-up">${report.overdue.length} to confirm</span>`
+    : `<span class="muted">${next ? `${esc(next.service)} ${inDays(next.days)}` : report.count ? "" : "none yet"}</span>`;
+  return `${icon("repeat")}<span class="grow">Subscriptions${report.count ? ` <b>${ron(report.month.ron)}</b> <span class="muted">/ month</span>` : ""}</span>${right}${icon("right")}`;
+}
+
+export function renderSubs(report, currency) {
+  const seg = (key, label) => `<button data-action="currency" data-key="${key}" aria-pressed="${currency === key}">${label}</button>`;
+  const other = (row) => (currency === "eur" ? ron(row.ron) : eur(row.eur));
+  const act = (action, key, label, primary = "") => `<button class="btn ${primary}" data-action="${action}" data-key="${esc(key)}">${label}</button>`;
+  const price = (s) => {
+    const up = s.previous > 0 && s.previous !== s.amount ? Math.round(((s.amount - s.previous) / s.previous) * 100) : 0;
+    return `${money(s, currency)}<div class="muted">${s.currency === "RON" ? "" : `${cash(s.amount, s.currency)} `}${s.period === "monthly" ? "" : PERIOD_NAMES[s.period].toLowerCase()}</div>` +
+      (up ? `<div><span class="chip ${up > 0 ? "chip-up" : "chip-ok"}">${up > 0 ? "+" : "−"}${Math.abs(up)}%</span> <span class="muted">was ${cash(s.previous, s.currency)}</span></div>` : "");
+  };
+  const line = (s, hint, buttons = "") => `<div class="sub"><div class="sub-top"><div class="grow"><b>${esc(s.service)}</b><div class="muted">${hint}</div></div><div class="num">${price(s)}</div></div>${buttons ? `<div class="choices">${buttons}</div>` : ""}</div>`;
+  const when = (s) => (s.days === null ? "date not known" : `${dayName(s.next)}, ${inDays(s.days)}`);
+  const spent = (title, look, sums, extra = "") => (sums.year.count || extra ? section(title, look, `<table><tr><td>This month</td><td class="num">${money(sums.month, currency)}</td></tr><tr><td>This year</td><td class="num">${money(sums.year, currency)}</td></tr>${extra}</table>`) : "");
+  const head = `<div class="month-row"><b class="left">${report.count} active</b><span class="seg">${seg("ron", "Lei")}${seg("eur", "Euro")}</span></div>`;
+  const empty = !report.count && !report.cancelled.length && !report.charged.year.count;
+  if (empty) return `${head}<div class="empty"><p><b>No subscriptions yet.</b></p><p>Add them in the chat as they are charged: a screenshot or a text such as «Adobe 60 евро в месяц».<br>A coming charge works too: «Netflix спишет 12 евро 5 февраля».</p></div>`;
+  const regular = report.donations.ron ? `<tr><td>Regular, a month</td><td class="num">${money(report.donations, currency)}</td></tr>` : "";
+  return `${head}
+    <div class="kpis">
+      ${kpi("repeat", "#0E7490", "A month", money(report.month, currency), other(report.month))}
+      ${kpi("months", "#7C6CF2", "A year", money(report.year, currency), other(report.year))}
+      ${kpi("wallet", "#2F6FEB", "Charged this month", money(report.charged.month, currency), "donations included")}
+      ${kpi("heart", "#DB2777", "Donations a month", money(report.donations, currency), "regular, not in the sums above")}
+    </div>
+    ${report.overdue.length ? section("Was it charged?", "alert", report.overdue.map((s) => line(s, when(s), act("sub-paid", s.id, "Paid", "primary") + act("sub-cancel", s.id, "Cancelled"))).join("")) : ""}
+    ${report.soon.length ? section("Next 30 days", "months", report.soon.map((s) => line(s, when(s))).join("")) : ""}
+    ${report.groups.map((g) => section(esc(g.name), g.name === "Донаты" ? "heart" : "repeat", g.list.map((s) =>
+      `<details class="sub-more"><summary>${line(s, `${s.days === null ? "date not known" : `next ${dayName(s.next)}`}`)}</summary><div class="choices">${act("sub-cancel", s.id, "Cancelled")}${act("sub-remove", s.id, `${icon("trash")}Remove from the list`)}</div></details>`).join(""), `${money(g.sum, currency)} a month`)).join("")}
+    ${spent("API top-ups", "wallet", report.topUps)}
+    ${spent("Donations", "heart", report.given, regular)}
+    ${report.cancelled.length ? section("Cancelled", "close", report.cancelled.map((s) => line(s, s.last ? `last charge ${dayName(s.last)}` : "never charged", act("sub-restore", s.id, "Active again") + act("sub-remove", s.id, `${icon("trash")}Remove`))).join("")) : ""}`;
 }
 
 export function renderStats(report, currency, { canGoNext }) {
